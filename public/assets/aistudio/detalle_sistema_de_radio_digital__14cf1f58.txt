@@ -1,0 +1,10 @@
+sistema de radio digital,
+
+/radio_system
+│
+├── backend.py
+├── app.py
+├── playlist.json
+├── requirements.txt
+└── README.md
+

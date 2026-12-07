@@ -164,7 +164,7 @@
         },
         "licenseTier": {
           "type": "string",
-          "enum": ["none", "music_single", "video_5k", "series_film_master"]
+          "enum": ["none", "free_registered_cedido", "music_single", "video_5k", "series_film_master"]
         },
         "isPublicCatalog": {
           "type": "boolean"
@@ -204,7 +204,7 @@
     },
     "LicenseOrder": {
       "title": "LicenseOrder",
-      "description": "Download license checkout record confirming payment for a specific production.",
+      "description": "Download license checkout or free copyright-assignment record unlocking a production.",
       "type": "object",
       "properties": {
         "id": {
@@ -227,7 +227,7 @@
         },
         "licenseTier": {
           "type": "string",
-          "enum": ["music_single", "video_5k", "series_film_master"]
+          "enum": ["free_registered_cedido", "music_single", "video_5k", "series_film_master"]
         },
         "amountUsd": {
           "type": "number"

@@ -616,7 +616,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <CreditCard className="w-3.5 h-3.5" />
-                          <span>2. Pagar Licencia</span>
+                          <span>2. Activar Gratis o Licencia</span>
                         </button>
                       )}
 

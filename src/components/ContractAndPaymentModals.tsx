@@ -90,8 +90,9 @@ export const CopyrightContractModal: React.FC<ContractModalProps> = ({
             </p>
             <p>
               Asimismo, el Cedente garantiza que la firma electrónica vinculada a su cuenta autenticada
-              constituye consentimiento pleno y que la descarga del máster en alta definición queda
-              sujeta a la verificación previa del pago de licencia de producción correspondiente.
+              constituye consentimiento pleno. Al estar registrado y firmar esta cesión de derechos,
+              puede producir y desbloquear su obra en línea sin costo ($0.00 USD) o adquirir una
+              licencia comercial extendida para distribución multiplataforma.
             </p>
           </div>
 
@@ -173,10 +174,16 @@ const LICENSE_TIERS: {
   desc: string;
 }[] = [
   {
+    id: 'free_registered_cedido',
+    name: 'Producción Gratuita Online (Usuario Registrado · Cesión de Derechos)',
+    price: 0,
+    desc: 'Desbloqueo inmediato a $0.00 USD para usuarios registrados con contrato de cesión firmado.',
+  },
+  {
     id: 'music_single',
-    name: 'Licencia Audio & Letra',
+    name: 'Licencia Audio & Letra Comercial',
     price: 9.99,
-    desc: 'Descarga WAV 44.1 kHz + Letra + Guion completo.',
+    desc: 'Descarga WAV 44.1 kHz + Letra + Guion completo para distribución.',
   },
   {
     id: 'video_5k',
@@ -197,15 +204,10 @@ export const PaymentGateModal: React.FC<PaymentModalProps> = ({
   onUnlock,
   onClose,
 }) => {
-  const defaultTier: Exclude<LicenseTier, 'none'> =
-    production.format === 'music'
-      ? 'music_single'
-      : production.format === 'video'
-      ? 'video_5k'
-      : 'series_film_master';
+  const defaultTier: Exclude<LicenseTier, 'none'> = 'free_registered_cedido';
 
   const [selectedTier, setSelectedTier] = useState<Exclude<LicenseTier, 'none'>>(defaultTier);
-  const [paymentLabel, setPaymentLabel] = useState('Tarjeta / Checkout BASA Pay');
+  const [paymentLabel, setPaymentLabel] = useState('Cesión Gratuita Online (Cuenta Verificada)');
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -220,10 +222,12 @@ export const PaymentGateModal: React.FC<PaymentModalProps> = ({
     setProcessing(true);
     setError(null);
     try {
-      await onUnlock(selectedTier, activePlan.price, paymentLabel);
+      const resolvedLabel =
+        activePlan.price === 0 ? 'Cesión Gratuita Online (Usuario Registrado)' : paymentLabel;
+      await onUnlock(selectedTier, activePlan.price, resolvedLabel);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error registrando la licencia de pago.');
+      setError(err instanceof Error ? err.message : 'Error registrando la licencia.');
       setProcessing(false);
     }
   };
@@ -284,18 +288,20 @@ export const PaymentGateModal: React.FC<PaymentModalProps> = ({
             })}
           </div>
 
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Método de Liquidación</label>
-            <select
-              value={paymentLabel}
-              onChange={(e) => setPaymentLabel(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-            >
-              <option value="Tarjeta / Checkout BASA Pay">Tarjeta / Checkout BASA Pay</option>
-              <option value="PayPal Producción Digital">PayPal Producción Digital</option>
-              <option value="Transferencia / Licencia Corporativa">Transferencia / Licencia Corporativa</option>
-            </select>
-          </div>
+          {activePlan.price > 0 && (
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Método de Liquidación</label>
+              <select
+                value={paymentLabel}
+                onChange={(e) => setPaymentLabel(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+              >
+                <option value="Tarjeta / Checkout BASA Pay">Tarjeta / Checkout BASA Pay</option>
+                <option value="PayPal Producción Digital">PayPal Producción Digital</option>
+                <option value="Transferencia / Licencia Corporativa">Transferencia / Licencia Corporativa</option>
+              </select>
+            </div>
+          )}
 
           {error && <p className="text-xs text-rose-400">{error}</p>}
 
@@ -321,7 +327,11 @@ export const PaymentGateModal: React.FC<PaymentModalProps> = ({
                 ) : (
                   <CheckCircle2 className="w-4 h-4" />
                 )}
-                <span>Pagar y Desbloquear Descarga</span>
+                <span>
+                  {activePlan.price === 0
+                    ? 'Activar Gratis y Desbloquear'
+                    : 'Pagar y Desbloquear Descarga'}
+                </span>
               </button>
             </div>
           </div>
@@ -329,7 +339,9 @@ export const PaymentGateModal: React.FC<PaymentModalProps> = ({
           {!production.contractSigned && (
             <p className="text-[11px] text-amber-300 flex items-center gap-1.5">
               <CreditCard className="w-3.5 h-3.5 shrink-0" />
-              <span>Requisito legal: firma primero el contrato de cesión de derechos para habilitar el pago.</span>
+              <span>
+                Requisito legal: firma primero el contrato de cesión de derechos para desbloquear gratis online o adquirir licencia.
+              </span>
             </p>
           )}
         </div>

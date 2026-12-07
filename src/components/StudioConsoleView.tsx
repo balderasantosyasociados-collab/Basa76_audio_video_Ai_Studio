@@ -8,6 +8,7 @@ import {
   MicOff,
   Radio,
   Volume2,
+  VolumeX,
   Shuffle,
   Repeat,
   Repeat1,
@@ -22,8 +23,19 @@ import {
   Check,
   Youtube,
   Trash2,
+  Cpu,
+  Smartphone,
+  Film,
+  Loader2,
 } from 'lucide-react';
-import { PlaybackState, RadioStream, StationConfig, Track } from '../types/radio';
+import {
+  BandBPoolFilter,
+  BandBState,
+  PlaybackState,
+  RadioStream,
+  StationConfig,
+  Track,
+} from '../types/radio';
 import { formatTime } from '../utils/id3Parser';
 import { CoverArtwork } from './CoverArtwork';
 import { StudioVisualizer } from './StudioVisualizer';
@@ -31,6 +43,7 @@ import { StudioVisualizer } from './StudioVisualizer';
 interface StudioConsoleViewProps {
   config: StationConfig;
   playback: PlaybackState;
+  bandB: BandBState;
   analyser: AnalyserNode | null;
   currentTrack: Track | null;
   currentStream: RadioStream | null;
@@ -56,11 +69,19 @@ interface StudioConsoleViewProps {
   onMoveQueueItem: (index: number, direction: -1 | 1) => void;
   onRemoveQueueItem: (id: string) => void;
   onOpenUpload: () => void;
+  onBandBTogglePlay: () => void;
+  onBandBNextRandom: () => void;
+  onBandBSetVolume: (vol: number) => void;
+  onBandBToggleMute: () => void;
+  onBandBSetFilter: (filter: BandBPoolFilter) => void;
+  onOpenMasterControl: () => void;
+  onOpenDeviceMode: () => void;
 }
 
 export const StudioConsoleView: React.FC<StudioConsoleViewProps> = ({
   config,
   playback,
+  bandB,
   analyser,
   currentTrack,
   currentStream,
@@ -86,6 +107,13 @@ export const StudioConsoleView: React.FC<StudioConsoleViewProps> = ({
   onMoveQueueItem,
   onRemoveQueueItem,
   onOpenUpload,
+  onBandBTogglePlay,
+  onBandBNextRandom,
+  onBandBSetVolume,
+  onBandBToggleMute,
+  onBandBSetFilter,
+  onOpenMasterControl,
+  onOpenDeviceMode,
 }) => {
   const isStream = playback.mode === 'stream' && Boolean(currentStream);
   const displayTitle = isStream
@@ -388,6 +416,221 @@ export const StudioConsoleView: React.FC<StudioConsoleViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Emisora Dual-Band Simultánea (Banda A + Banda B) */}
+      <section className="rounded-xl border border-white/10 bg-[#121722] p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/8 pb-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+              <span className="text-amber-300 font-semibold">Operación Dual-Band Simultánea</span>
+              <span aria-hidden="true">·</span>
+              <span>Dos ambientes sonando en vivo al mismo tiempo</span>
+            </div>
+            <h3 className="text-base font-semibold text-white">
+              Consola Maestra Dual-Band (Banda A Estrenos + Banda B Archivo Aleatorio)
+            </h3>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenMasterControl}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Cpu className="w-3.5 h-3.5 text-amber-300" />
+              <span>Control Master IA &amp; Streamlit</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenDeviceMode}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/35 text-xs font-semibold text-rose-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>Modo Auto IA / Todos los Dispositivos</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Band A Card */}
+          <div className="rounded-xl bg-[#0B0E14] border border-white/10 p-4 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <span className={playback.isPlaying ? 'text-rose-400 font-semibold' : 'text-slate-400'}>
+                    BANDA A · {playback.isPlaying ? 'AL AIRE' : 'EN PAUSA'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>Estrenos &amp; Nuevo Producido</span>
+                </div>
+                <p className="text-sm font-semibold text-white truncate mt-1">{displayTitle}</p>
+                <p className="text-xs text-slate-400 truncate mt-0.5">{displaySubtitle}</p>
+              </div>
+              <span className="font-mono tabular-nums text-xs text-slate-300 shrink-0">
+                {isStream ? 'LIVE' : formatTime(currentTime)}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/8">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onTogglePlayPause}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {playback.isPlaying ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                      <span>Pausar Banda A</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Emitir Banda A</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={onNext}
+                  disabled={isStream}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/8 hover:bg-white/12 disabled:opacity-40 text-xs text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span>Siguiente</span>
+                </button>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-slate-400">
+                Mezcla {Math.round(config.masterVolume * 100)}%
+              </span>
+            </div>
+          </div>
+
+          {/* Band B Card — Simultaneous Random Saved Tracks & Movies/Series */}
+          <div className="rounded-xl bg-[#0B0E14] border border-amber-500/25 p-4 flex flex-col justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                  <span className={bandB.isPlaying ? 'text-emerald-400 font-semibold' : 'text-amber-300 font-semibold'}>
+                    BANDA B · {bandB.isPlaying ? 'AL AIRE SIMULTÁNEO' : 'SEGUNDA EMISORA'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{bandB.poolCount} en archivo</span>
+                </div>
+                <p className="text-sm font-semibold text-white truncate mt-1">
+                  {bandB.currentItem
+                    ? bandB.currentItem.title
+                    : 'Archivo Aleatorio de Temas y Películas'}
+                </p>
+                <p className="text-xs text-slate-400 truncate mt-0.5 flex items-center gap-1.5">
+                  {bandB.currentItem?.sourceKind === 'cinema' && (
+                    <Film className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {bandB.currentItem
+                      ? `${bandB.currentItem.subtitle} · ${bandB.currentItem.genre}`
+                      : 'Pulsa Reproducir o Aleatorio para emitir temas y cine guardado'}
+                  </span>
+                </p>
+              </div>
+
+              <span className="font-mono tabular-nums text-xs text-slate-300 shrink-0">
+                {formatTime(bandB.currentTime)} / {formatTime(bandB.duration)}
+              </span>
+            </div>
+
+            {bandB.error && (
+              <p className="text-xs text-rose-300">{bandB.error}</p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/8">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onBandBTogglePlay}
+                  disabled={bandB.isPreparing}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {bandB.isPreparing ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Preparando...</span>
+                    </>
+                  ) : bandB.isPlaying ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                      <span>Pausar Banda B</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Emitir Banda B</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onBandBNextRandom}
+                  disabled={bandB.isPreparing}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/8 hover:bg-white/12 disabled:opacity-45 text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Aleatorio</span>
+                </button>
+
+                <div className="flex items-center p-0.5 rounded-lg bg-[#121722] border border-white/10">
+                  {(
+                    [
+                      { id: 'all', label: 'Todo' },
+                      { id: 'music', label: 'Música' },
+                      { id: 'cinema', label: 'Cine' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onBandBSetFilter(opt.id)}
+                      className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                        bandB.poolFilter === opt.id
+                          ? 'bg-amber-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onBandBToggleMute}
+                  aria-label="Silenciar Banda B"
+                  className="p-1.5 rounded text-slate-300 hover:text-white cursor-pointer"
+                >
+                  {bandB.isMuted || bandB.volume === 0 ? (
+                    <VolumeX className="w-4 h-4 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-4 h-4 text-amber-300" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={bandB.isMuted ? 0 : bandB.volume}
+                  onChange={(e) => onBandBSetVolume(Number(e.target.value))}
+                  aria-label="Volumen Banda B"
+                  className="studio-slider w-24"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Queue + Historial de Reproducción Reciente */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">

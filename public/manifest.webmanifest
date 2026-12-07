@@ -1,0 +1,16 @@
+{
+  "name": "BASA Radio — Emisora Dual-Band & Estudio IA 5K",
+  "short_name": "BASA Radio",
+  "description": "Emisora online Dual-Band simultánea con música IA autónoma, locución en vivo y cine 5K High HD para todos los dispositivos.",
+  "start_url": "/?listen=1",
+  "display": "standalone",
+  "background_color": "#0B0E14",
+  "theme_color": "#0B0E14",
+  "icons": [
+    {
+      "src": "/src/assets/images/basa_station_cover_1795431407775.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}

@@ -364,3 +364,45 @@ export async function deleteUserProduction(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function updateUserProductionMetadata(
+  userId: string,
+  production: CreativeProduction,
+  updates: {
+    title: string;
+    genre: string;
+    logline: string;
+    synopsis: string;
+    lyrics: string;
+    studioStyle: string;
+    targetPlatform: string;
+    resolution: CreativeProduction['resolution'];
+    bpm: number;
+    drumStyle: DrumStyle;
+  }
+): Promise<void> {
+  const path = `users/${userId}/productions/${production.id}`;
+  const cleanPayload = {
+    title: nonEmpty(updates.title, production.title, 160),
+    genre: nonEmpty(updates.genre, production.genre, 100),
+    logline: nonEmpty(updates.logline, production.logline, 500),
+    synopsis: nonEmpty(updates.synopsis, production.synopsis, 4000),
+    lyrics: String(updates.lyrics || '').slice(0, 5000),
+    studioStyle: nonEmpty(updates.studioStyle, production.studioStyle, 100),
+    targetPlatform: nonEmpty(updates.targetPlatform, production.targetPlatform, 60),
+    resolution: updates.resolution,
+    bpm: Math.max(60, Math.min(200, Math.round(updates.bpm || 105))),
+    drumStyle: normalizeDrumStyle(updates.drumStyle),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'users', userId, 'productions', production.id), cleanPayload);
+    if (production.isPublicCatalog) {
+      await updateDoc(doc(db, 'publicCatalog', production.id), cleanPayload).catch(() => {});
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+

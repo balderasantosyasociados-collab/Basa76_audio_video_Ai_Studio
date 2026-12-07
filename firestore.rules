@@ -83,7 +83,7 @@ service cloud.firestore {
         && (!('contractDocumentId' in data) || (data.contractDocumentId is string && data.contractDocumentId.size() <= 60))
         && (!('contractHash' in data) || (data.contractHash is string && data.contractHash.size() <= 120))
         && data.isPaid is bool
-        && data.licenseTier in ['none', 'music_single', 'video_5k', 'series_film_master']
+        && data.licenseTier in ['none', 'free_registered_cedido', 'music_single', 'video_5k', 'series_film_master']
         && data.isPublicCatalog is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -101,8 +101,8 @@ service cloud.firestore {
         && data.id is string && data.id == orderId && isValidId(data.id)
         && data.ownerId is string && data.ownerId == ownerUid && isValidId(data.ownerId)
         && data.productionId is string && isValidId(data.productionId)
-        && data.licenseTier in ['music_single', 'video_5k', 'series_film_master']
-        && data.amountUsd is number && data.amountUsd > 0 && data.amountUsd <= 5000
+        && data.licenseTier in ['free_registered_cedido', 'music_single', 'video_5k', 'series_film_master']
+        && data.amountUsd is number && data.amountUsd >= 0 && data.amountUsd <= 5000
         && data.paymentMethodLabel is string && data.paymentMethodLabel.size() >= 1 && data.paymentMethodLabel.size() <= 80
         && data.status == 'paid'
         && data.createdAt is timestamp;
@@ -151,8 +151,9 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'genre', 'logline', 'synopsis', 'lyrics', 'resolution',
-              'charactersJson', 'scenesJson', 'updatedAt'
+              'title', 'genre', 'rating', 'logline', 'synopsis', 'lyrics',
+              'soundtrackPrompt', 'studioStyle', 'targetPlatform', 'resolution',
+              'bpm', 'drumStyle', 'charactersJson', 'scenesJson', 'updatedAt'
             ]))
             ||
             (existing().contractSigned == false
@@ -168,7 +169,7 @@ service cloud.firestore {
             (existing().contractSigned == true
               && existing().isPaid == false
               && incoming().isPaid == true
-              && incoming().licenseTier in ['music_single', 'video_5k', 'series_film_master']
+              && incoming().licenseTier in ['free_registered_cedido', 'music_single', 'video_5k', 'series_film_master']
               && existsAfter(/databases/$(database)/documents/users/$(userId)/orders/$(('ord_' + productionId)))
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'isPaid', 'licenseTier', 'updatedAt'
@@ -219,9 +220,11 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'genre', 'logline', 'synopsis', 'lyrics', 'resolution',
-          'charactersJson', 'scenesJson', 'isPublicCatalog', 'contractSigned',
-          'contractSignerName', 'contractDocumentId', 'contractHash', 'isPaid', 'licenseTier', 'updatedAt'
+          'title', 'genre', 'rating', 'logline', 'synopsis', 'lyrics',
+          'soundtrackPrompt', 'studioStyle', 'targetPlatform', 'resolution',
+          'bpm', 'drumStyle', 'charactersJson', 'scenesJson', 'isPublicCatalog',
+          'contractSigned', 'contractSignerName', 'contractDocumentId', 'contractHash',
+          'isPaid', 'licenseTier', 'updatedAt'
         ]);
 
       allow delete: if isValidId(productionId)

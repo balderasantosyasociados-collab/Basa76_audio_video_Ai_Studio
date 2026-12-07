@@ -3,6 +3,7 @@ export type NavSection =
   | 'ai-studio'
   | 'creative-studio'
   | 'cinema-vault'
+  | 'master-control'
   | 'library'
   | 'playlists'
   | 'streams'
@@ -146,7 +147,12 @@ export interface AiGeneratedSong extends AiSongBlueprint {
 export type ProductionFormat = 'music' | 'video' | 'series' | 'movie';
 export type SourceBasis = 'original' | 'myth' | 'real_history';
 export type VideoResolution = '1080p' | '4K' | '5K';
-export type LicenseTier = 'none' | 'music_single' | 'video_5k' | 'series_film_master';
+export type LicenseTier =
+  | 'none'
+  | 'free_registered_cedido'
+  | 'music_single'
+  | 'video_5k'
+  | 'series_film_master';
 
 export interface ProductionCharacter {
   name: string;
@@ -217,4 +223,72 @@ export interface YouTubePremierePlan {
   shortsHooks: string[];
   viralSocialPost: string;
 }
+
+export type BandBPoolFilter = 'all' | 'music' | 'cinema';
+
+export interface BandBItem {
+  id: string;
+  sourceKind: 'track' | 'ai_song' | 'cinema';
+  title: string;
+  subtitle: string;
+  genre: string;
+  duration: number;
+  coverUrl?: string;
+  trackRefId?: string;
+  production?: CreativeProduction;
+}
+
+export interface BandBState {
+  currentItem: BandBItem | null;
+  isPlaying: boolean;
+  isPreparing: boolean;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  isMuted: boolean;
+  poolFilter: BandBPoolFilter;
+  poolCount: number;
+  error: string | null;
+}
+
+export interface BroadcastProgramSlot {
+  id: string;
+  timeRange: string;
+  showTitle: string;
+  band: 'Band A · Estrenos' | 'Band B · Aleatorio' | 'Dual-Band Simultáneo';
+  genreFocus: string;
+  hostMode: string;
+  active: boolean;
+}
+
+export interface StreamlitBridgeState {
+  connected: boolean;
+  streamlitAppUrl: string;
+  lastHeartbeatMs: number | null;
+  autoSyncEnabled: boolean;
+  lastLocutorAudioUrl?: string;
+}
+
+export interface SocialNetworkCampaign {
+  platform: 'YouTube' | 'TikTok' | 'Instagram' | 'Facebook' | 'Spotify & DSPs';
+  monetizationModel: string;
+  headline: string;
+  caption: string;
+  hashtags: string[];
+  hookScript: string;
+  scheduleSlot: string;
+  callToAction: string;
+}
+
+export interface MonetizationCampaign {
+  id: string;
+  workTitle: string;
+  workFormat: string;
+  estimatedReachLabel: string;
+  revenueStreams: string[];
+  networks: SocialNetworkCampaign[];
+  automationChecklist: string[];
+  createdAtMs: number;
+}
+
 

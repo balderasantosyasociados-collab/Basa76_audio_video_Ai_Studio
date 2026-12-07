@@ -19,17 +19,21 @@ import {
   Film,
   LogIn,
   LogOut,
+  Cpu,
+  Smartphone,
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AiGeneratedSong,
   CreativeProduction,
+  DrumStyle,
   LicenseTier,
   NavSection,
   Playlist,
   RadioStream,
   RecentPlayEntry,
   StationConfig,
+  StreamlitBridgeState,
   Track,
 } from './types/radio';
 import {
@@ -46,6 +50,7 @@ import {
   subscribeUserProductions,
   togglePublicCatalogStatus,
   unlockProductionWithOrder,
+  updateUserProductionMetadata,
 } from './utils/firestoreProductions';
 import {
   DEFAULT_CONFIG,
@@ -71,11 +76,14 @@ import {
 import { createStarterStudioTracks } from './utils/audioSynth';
 import { formatTime, parseAudioFile } from './utils/id3Parser';
 import { useRadioEngine } from './audio/useRadioEngine';
+import { useBandBEngine } from './audio/useBandBEngine';
 import { CoverArtwork } from './components/CoverArtwork';
 import { StudioConsoleView } from './components/StudioConsoleView';
 import { AiMusicStudioView } from './components/AiMusicStudioView';
 import { CreativeStudioView } from './components/CreativeStudioView';
 import { CinemaVaultView } from './components/CinemaVaultView';
+import { MasterControlAndStreamlitView } from './components/MasterControlAndStreamlitView';
+import { PublicDevicePlayerView } from './components/PublicDevicePlayerView';
 import { MusicLibraryView } from './components/MusicLibraryView';
 import { PlaylistsView } from './components/PlaylistsView';
 import { StreamsView } from './components/StreamsView';
@@ -87,6 +95,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'ai-studio', label: 'IA Musical Autónoma', icon: Sparkles },
   { id: 'creative-studio', label: 'Crear Espacio', icon: Clapperboard },
   { id: 'cinema-vault', label: 'Cine y Series 5K HD', icon: Film },
+  { id: 'master-control', label: 'Control Master & Streamlit', icon: Cpu },
   { id: 'library', label: 'Mi Música', icon: Music },
   { id: 'playlists', label: 'Programas y Listas', icon: ListMusic },
   { id: 'streams', label: 'Emisoras Online', icon: Globe },
@@ -123,6 +132,16 @@ export default function App() {
     listName: string;
     tracks: Track[];
   } | null>(null);
+  const [deviceMode, setDeviceMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('listen') === '1';
+  });
+  const [streamlitStatus, setStreamlitStatus] = useState<StreamlitBridgeState>({
+    connected: false,
+    streamlitAppUrl: 'https://basa-radio-o-emisora-online.streamlit.app/',
+    lastHeartbeatMs: null,
+    autoSyncEnabled: true,
+  });
 
   const [clockText, setClockText] = useState(() =>
     new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -241,6 +260,28 @@ export default function App() {
     [user]
   );
 
+  const handleUpdateProductionMetadata = useCallback(
+    async (
+      production: CreativeProduction,
+      updates: {
+        title: string;
+        genre: string;
+        logline: string;
+        synopsis: string;
+        lyrics: string;
+        studioStyle: string;
+        targetPlatform: string;
+        resolution: CreativeProduction['resolution'];
+        bpm: number;
+        drumStyle: DrumStyle;
+      }
+    ) => {
+      if (!user) return;
+      await updateUserProductionMetadata(user.uid, production, updates);
+    },
+    [user]
+  );
+
   // Live broadcast clock
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -336,6 +377,29 @@ export default function App() {
     onIncrementPlayCount: handleIncrementPlayCount,
   });
 
+  const allProductionsMerged = useMemo(() => {
+    const map = new Map<string, CreativeProduction>();
+    for (const p of userProductions) map.set(p.id, p);
+    for (const p of publicCatalog) {
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return Array.from(map.values());
+  }, [userProductions, publicCatalog]);
+
+  const {
+    bandB,
+    playNextRandom: playBandBNextRandom,
+    togglePlayPause: toggleBandBPlayPause,
+    setVolume: setBandBVolume,
+    toggleMute: toggleBandBMute,
+    setPoolFilter: setBandBPoolFilter,
+    playSpecificItem: playBandBSpecificItem,
+  } = useBandBEngine({
+    tracks,
+    aiSongs,
+    productions: allProductionsMerged,
+  });
+
   // Derived objects
   const currentTrack = useMemo(
     () => tracks.find((t) => t.id === playback.currentTrackId) || null,
@@ -364,6 +428,91 @@ export default function App() {
   }, [tracks, recentHistory]);
 
   const jingles = useMemo(() => tracks.filter((t) => t.isJingle), [tracks]);
+
+  const syncStateToServer = useCallback(async () => {
+    try {
+      const playlistSummary = [
+        ...tracks.slice(0, 40).map((t) => ({
+          id: t.id,
+          titulo: t.title,
+          artista: t.artist,
+          genero: t.genre,
+          banda: 'A',
+        })),
+        ...allProductionsMerged.slice(0, 20).map((p) => ({
+          id: p.id,
+          titulo: p.title,
+          artista: p.studioStyle,
+          genero: `${p.format.toUpperCase()} · ${p.genre}`,
+          banda: 'B',
+        })),
+      ];
+
+      const resp = await fetch('/api/radio/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stationName: config.stationName,
+          streamlitAppUrl: streamlitStatus.streamlitAppUrl,
+          bandA: {
+            isPlaying: playback.isPlaying,
+            title:
+              playback.mode === 'stream' && currentStream
+                ? currentStream.name
+                : currentTrack?.title || 'En espera',
+            artist:
+              playback.mode === 'stream' && currentStream
+                ? currentStream.genre
+                : currentTrack?.artist || config.stationName,
+            genre:
+              playback.mode === 'stream' && currentStream
+                ? currentStream.genre
+                : currentTrack?.genre || 'Radio',
+          },
+          bandB: {
+            isPlaying: bandB.isPlaying,
+            title: bandB.currentItem?.title || 'Archivo Aleatorio',
+            artist: bandB.currentItem?.subtitle || 'Temas y Películas Guardadas',
+            genre: bandB.currentItem?.genre || 'Mix Aleatorio',
+            filter: bandB.poolFilter,
+          },
+          playlist: playlistSummary,
+        }),
+      });
+      if (resp.ok) {
+        setStreamlitStatus((prev) => ({
+          ...prev,
+          connected: true,
+          lastHeartbeatMs: Date.now(),
+        }));
+      }
+    } catch {
+      // ignore transient network glitches
+    }
+  }, [
+    allProductionsMerged,
+    bandB.currentItem,
+    bandB.isPlaying,
+    bandB.poolCount,
+    bandB.poolFilter,
+    config.frequencyLabel,
+    config.stationName,
+    currentStream,
+    currentTrack,
+    playback.isPlaying,
+    playback.mode,
+    streamlitStatus.streamlitAppUrl,
+    tracks,
+  ]);
+
+  useEffect(() => {
+    if (!isLoaded || !streamlitStatus.autoSyncEnabled) return;
+    syncStateToServer();
+    const id = window.setInterval(() => {
+      syncStateToServer();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [isLoaded, streamlitStatus.autoSyncEnabled, syncStateToServer]);
 
   // Config updater
   const updateConfig = useCallback((partial: Partial<StationConfig>) => {
@@ -703,6 +852,29 @@ export default function App() {
       ? currentTrack.artist
       : 'Listo para emitir';
 
+  if (deviceMode) {
+    return (
+      <PublicDevicePlayerView
+        config={config}
+        playback={playback}
+        bandB={bandB}
+        currentTrack={currentTrack}
+        currentStream={currentStream}
+        publicCatalog={publicCatalog}
+        onToggleBandAPlay={togglePlayPause}
+        onBandANext={() => playNext(false)}
+        onBandAPrev={playPrevious}
+        onSetMasterVolume={(v) => updateConfig({ masterVolume: v })}
+        onToggleBandBPlay={toggleBandBPlayPause}
+        onBandBNextRandom={playBandBNextRandom}
+        onSetBandBVolume={setBandBVolume}
+        onToggleBandBMute={toggleBandBMute}
+        onSetBandBFilter={setBandBPoolFilter}
+        onExitDeviceMode={() => setDeviceMode(false)}
+      />
+    );
+  }
+
   return (
     <div
       onDragOver={handleWindowDragOver}
@@ -843,6 +1015,15 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setDeviceMode(true)}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-rose-600/15 hover:bg-rose-600/25 border border-rose-500/30 text-xs font-semibold text-rose-200 transition-colors cursor-pointer"
+          >
+            <Smartphone className="w-4 h-4" />
+            <span>Modo Auto IA / TV / Móvil</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => globalFileInputRef.current?.click()}
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer"
           >
@@ -911,6 +1092,7 @@ export default function App() {
                 <StudioConsoleView
                   config={config}
                   playback={playback}
+                  bandB={bandB}
                   analyser={analyserNode}
                   currentTrack={currentTrack}
                   currentStream={currentStream}
@@ -950,6 +1132,13 @@ export default function App() {
                   onMoveQueueItem={handleMoveQueueItem}
                   onRemoveQueueItem={handleRemoveQueueItem}
                   onOpenUpload={() => setActiveView('library')}
+                  onBandBTogglePlay={toggleBandBPlayPause}
+                  onBandBNextRandom={playBandBNextRandom}
+                  onBandBSetVolume={setBandBVolume}
+                  onBandBToggleMute={toggleBandBMute}
+                  onBandBSetFilter={setBandBPoolFilter}
+                  onOpenMasterControl={() => setActiveView('master-control')}
+                  onOpenDeviceMode={() => setDeviceMode(true)}
                 />
               )}
 
@@ -989,6 +1178,41 @@ export default function App() {
                   onUnlockPayment={handleUnlockPayment}
                   onTogglePublic={handleTogglePublicCatalog}
                   onDeleteProduction={handleDeleteProduction}
+                />
+              )}
+
+              {activeView === 'master-control' && (
+                <MasterControlAndStreamlitView
+                  user={user}
+                  tracks={tracks}
+                  aiSongs={aiSongs}
+                  userProductions={userProductions}
+                  publicCatalog={publicCatalog}
+                  bandB={bandB}
+                  currentTrack={currentTrack}
+                  isBandAPlaying={playback.isPlaying}
+                  streamlitStatus={streamlitStatus}
+                  onUpdateStreamlitUrl={(url) =>
+                    setStreamlitStatus((prev) => ({ ...prev, streamlitAppUrl: url }))
+                  }
+                  onToggleStreamlitAutoSync={() =>
+                    setStreamlitStatus((prev) => ({
+                      ...prev,
+                      autoSyncEnabled: !prev.autoSyncEnabled,
+                    }))
+                  }
+                  onSyncNow={syncStateToServer}
+                  onPlayBandA={(id) => playTrack(id, false)}
+                  onPlayBandBItem={playBandBSpecificItem}
+                  onUpdateTrack={handleUpdateTrack}
+                  onDeleteTrack={handleDeleteTrack}
+                  onDeleteAiSong={handleDeleteAiSong}
+                  onPublishAiSong={handlePublishAiSongToRadio}
+                  onUpdateProductionMetadata={handleUpdateProductionMetadata}
+                  onTogglePublicCatalog={handleTogglePublicCatalog}
+                  onDeleteProduction={handleDeleteProduction}
+                  onOpenUpload={() => globalFileInputRef.current?.click()}
+                  onNavigateSection={(sec) => setActiveView(sec)}
                 />
               )}
 
