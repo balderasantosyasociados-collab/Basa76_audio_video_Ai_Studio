@@ -142,6 +142,24 @@ export const MasterControlAndStreamlitView: React.FC<MasterControlAndStreamlitVi
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [pingResult, setPingResult] = useState<string | null>(null);
   const [streamingSnapshot, setStreamingSnapshot] = useState<Record<string, unknown> | null>(null);
+  const [liveManifest, setLiveManifest] = useState<{
+    version: string;
+    stationName: string;
+    menus: string[];
+    genres: string[];
+    autoAiActive: boolean;
+    playlistCount: number;
+    programacionCount: number;
+    updatedAt: number;
+  } | null>(null);
+  const [githubConfigured, setGithubConfigured] = useState(false);
+  const [githubRepo, setGithubRepo] = useState('');
+  const [githubSyncing, setGithubSyncing] = useState(false);
+  const [githubSyncResult, setGithubSyncResult] = useState<{
+    ok: boolean;
+    text: string;
+    files?: { path: string; status: string }[];
+  } | null>(null);
 
   // Live Locutor IA
   const [locutorText, setLocutorText] = useState(
@@ -173,9 +191,11 @@ export const MasterControlAndStreamlitView: React.FC<MasterControlAndStreamlitVi
 
   const fetchScheduleAndStreaming = useCallback(async () => {
     try {
-      const [progResp, streamResp] = await Promise.all([
+      const [progResp, streamResp, manifestResp, ghResp] = await Promise.all([
         fetch('/programacion'),
         fetch('/streaming'),
+        fetch('/api/streamlit/live-manifest'),
+        fetch('/api/github/status'),
       ]);
       if (progResp.ok) {
         const progData = await progResp.json();
@@ -191,6 +211,17 @@ export const MasterControlAndStreamlitView: React.FC<MasterControlAndStreamlitVi
       if (streamResp.ok) {
         const streamData = await streamResp.json();
         setStreamingSnapshot(streamData);
+      }
+      if (manifestResp.ok) {
+        const manifestData = await manifestResp.json();
+        setLiveManifest(manifestData);
+      }
+      if (ghResp.ok) {
+        const ghData = (await ghResp.json()) as { configured?: boolean; repo?: string };
+        setGithubConfigured(Boolean(ghData.configured));
+        if (ghData.repo) {
+          setGithubRepo((prev) => prev || ghData.repo || '');
+        }
       }
     } catch {
       // ignore background snapshot failure
@@ -301,6 +332,42 @@ export const MasterControlAndStreamlitView: React.FC<MasterControlAndStreamlitVi
       }
     } catch {
       setPingResult('Error de red al probar la conexión.');
+    }
+  };
+
+  const handleSyncGitHubStreamlit = async () => {
+    setGithubSyncing(true);
+    setGithubSyncResult(null);
+    try {
+      await onSyncNow();
+      const resp = await fetch('/api/github/sync-streamlit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: githubRepo.trim() }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        setGithubSyncResult({
+          ok: false,
+          text:
+            data.error ||
+            'No se pudo publicar en GitHub. Verifica GITHUB_TOKEN y GITHUB_REPO en Secrets.',
+        });
+      } else {
+        setGithubSyncResult({
+          ok: true,
+          text: `Repositorio ${data.repo} actualizado automáticamente. Streamlit Cloud desplegará los cambios en segundos.`,
+          files: Array.isArray(data.files) ? data.files : [],
+        });
+        await fetchScheduleAndStreaming();
+      }
+    } catch {
+      setGithubSyncResult({
+        ok: false,
+        text: 'Error de red al conectar con el motor de sincronización GitHub.',
+      });
+    } finally {
+      setGithubSyncing(false);
     }
   };
 
@@ -881,174 +948,371 @@ export const MasterControlAndStreamlitView: React.FC<MasterControlAndStreamlitVi
       {/* TAB 2: STREAMLIT AUTONOMOUS CLOUD BRIDGE */}
       {activeTab === 'streamlit' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-7 rounded-xl border border-white/10 bg-[#121722] p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-semibold text-white">
-                  Puente Autónomo con Streamlit Cloud (100% Online)
-                </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Expone en tiempo real las rutas compatibles con tu panel Python (/streaming, /playlist, /programacion y /locutor).
-                </p>
+          <div className="lg:col-span-7 space-y-5">
+            <div className="rounded-xl border border-white/10 bg-[#121722] p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-semibold text-white">
+                    Motor Autónomo GitHub &rarr; Streamlit Cloud (100% Online)
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Genera el motor Python (<span className="font-mono text-slate-200">basa_ai_engine.py</span>), el espejo completo (<span className="font-mono text-slate-200">app.py</span>) y el flujo automático de GitHub para que Streamlit lea cada cambio en vivo.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleStreamlitAutoSync}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer ${
+                    streamlitStatus.autoSyncEnabled
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-[#0B0E14] border-white/10 text-slate-400'
+                  }`}
+                >
+                  Auto-Sync 5s: {streamlitStatus.autoSyncEnabled ? 'ON' : 'OFF'}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={onToggleStreamlitAutoSync}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer ${
-                  streamlitStatus.autoSyncEnabled
-                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                    : 'bg-[#0B0E14] border-white/10 text-slate-400'
-                }`}
-              >
-                Auto-Sync 5s: {streamlitStatus.autoSyncEnabled ? 'ON' : 'OFF'}
-              </button>
-            </div>
 
-            <div className="rounded-lg bg-[#0B0E14] border border-amber-500/30 p-4 space-y-2 text-xs">
-              <p className="font-semibold text-amber-300">
-                ¿Por qué Streamlit aún se ve blanco o con menú básico?
-              </p>
-              <p className="text-slate-300 leading-relaxed">
-                Streamlit Cloud ejecuta el archivo <span className="font-mono text-white">app.py</span> guardado en tu repositorio de GitHub. Para ver exactamente este mismo diseño oscuro, los 9 menús y la consola Dual-Band en Streamlit, reemplaza <span className="font-mono text-white">app.py</span> (y opcionalmente <span className="font-mono text-white">.streamlit/config.toml</span>) con los botones de abajo.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-xs text-slate-400">URL de tu Panel Streamlit</label>
-                <div className="flex items-center gap-2 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateStreamlitUrl('https://basa76-audio-video-ai-studio.streamlit.app/')
-                    }
-                    className="text-amber-300 hover:underline cursor-pointer"
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs text-slate-400">URL de tu Panel Streamlit</label>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateStreamlitUrl('https://basa76-audio-video-ai-studio.streamlit.app/')
+                      }
+                      className="text-amber-300 hover:underline cursor-pointer"
+                    >
+                      basa76-audio-video-ai-studio
+                    </button>
+                    <span className="text-slate-600" aria-hidden="true">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateStreamlitUrl('https://basa-radio-o-emisora-online.streamlit.app/')
+                      }
+                      className="text-slate-400 hover:text-white hover:underline cursor-pointer"
+                    >
+                      basa-radio-o-emisora-online
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={streamlitStatus.streamlitAppUrl}
+                    onChange={(e) => onUpdateStreamlitUrl(e.target.value)}
+                    className="flex-1 px-3.5 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white font-mono"
+                  />
+                  <a
+                    href={streamlitStatus.streamlitAppUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-medium text-white whitespace-nowrap shrink-0"
                   >
-                    basa76-audio-video-ai-studio
-                  </button>
-                  <span className="text-slate-600" aria-hidden="true">
-                    ·
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateStreamlitUrl('https://basa-radio-o-emisora-online.streamlit.app/')
-                    }
-                    className="text-slate-400 hover:text-white hover:underline cursor-pointer"
-                  >
-                    basa-radio-o-emisora-online
-                  </button>
+                    <span>Abrir Streamlit</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
                 </div>
               </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="url"
-                  value={streamlitStatus.streamlitAppUrl}
-                  onChange={(e) => onUpdateStreamlitUrl(e.target.value)}
-                  className="flex-1 px-3.5 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white font-mono"
-                />
-                <a
-                  href={streamlitStatus.streamlitAppUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-medium text-white whitespace-nowrap shrink-0"
-                >
-                  <span>Abrir Streamlit</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={handlePingStreamlit}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Sincronizar y Probar Pulso</span>
-              </button>
+              {/* 1-Click Server-Side GitHub Auto-Push */}
+              <div className="rounded-lg bg-[#0B0E14] border border-white/10 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-white">
+                      Publicación Automática Directa a GitHub (Servidor)
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {githubConfigured
+                        ? 'GITHUB_TOKEN detectado en Secrets del servidor. Listo para enviar los 5 archivos.'
+                        : 'Configura GITHUB_TOKEN y GITHUB_REPO en el panel Secrets de AI Studio para activar el envío automático en 1 clic.'}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold whitespace-nowrap ${
+                      githubConfigured ? 'text-emerald-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {githubConfigured ? 'Secrets Activos' : 'Secrets Pendientes'}
+                  </span>
+                </div>
 
-              <a
-                href="/api/streamlit/export-app"
-                download="app.py"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Descargar app.py (Espejo AI Studio)</span>
-              </a>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={githubRepo}
+                    onChange={(e) => setGithubRepo(e.target.value)}
+                    placeholder="propietario/repositorio (ej. basa76/basa-radio-streamlit)"
+                    className="flex-1 px-3.5 py-2 rounded-lg bg-[#121722] border border-white/10 text-xs text-white font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSyncGitHubStreamlit}
+                    disabled={githubSyncing}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {githubSyncing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {githubSyncing ? 'Publicando a GitHub...' : 'Publicar Engine y App a GitHub'}
+                    </span>
+                  </button>
+                </div>
 
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const text = await fetch('/api/streamlit/export-app').then((r) => r.text());
-                    await copyText('streamlit-app-py', text);
-                  } catch {
-                    // ignore
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-medium text-white cursor-pointer"
-              >
-                {copiedId === 'streamlit-app-py' ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
+                {githubSyncResult && (
+                  <div
+                    className={`rounded-lg px-3.5 py-2.5 text-xs border space-y-1.5 ${
+                      githubSyncResult.ok
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                    }`}
+                  >
+                    <p>{githubSyncResult.text}</p>
+                    {githubSyncResult.files && githubSyncResult.files.length > 0 && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-emerald-200/90">
+                        {githubSyncResult.files.map((f) => (
+                          <span key={f.path}>
+                            {f.path}: {f.status}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
-                <span>{copiedId === 'streamlit-app-py' ? 'app.py Copiado' : 'Copiar app.py'}</span>
-              </button>
+              </div>
 
-              <a
-                href="/api/streamlit/export-config"
-                download="config.toml"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-medium text-white"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Tema Oscuro (.streamlit/config.toml)</span>
-              </a>
-            </div>
+              {/* Manual / Automated File Exports */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-white">
+                  Archivos del Motor Python &amp; Auto-Actualización GitHub
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0B0E14] border border-white/10 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-xs font-mono text-white truncate">app.py</p>
+                      <p className="text-[11px] text-slate-400 truncate">Espejo AI Studio + Menú 9 módulos</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const text = await fetch('/api/streamlit/export-app').then((r) => r.text());
+                            await copyText('streamlit-app-py', text);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        title="Copiar app.py"
+                        className="p-1.5 rounded-md bg-white/8 hover:bg-white/12 text-slate-200 cursor-pointer"
+                      >
+                        {copiedId === 'streamlit-app-py' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <a
+                        href="/api/streamlit/export-app"
+                        download="app.py"
+                        title="Descargar app.py"
+                        className="p-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  </div>
 
-            {pingResult && (
-              <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3.5 py-2">
-                {pingResult}
-              </p>
-            )}
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0B0E14] border border-white/10 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-xs font-mono text-white truncate">basa_ai_engine.py</p>
+                      <p className="text-[11px] text-slate-400 truncate">Motor autónomo IA, música y cine</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const text = await fetch('/api/streamlit/export-engine').then((r) => r.text());
+                            await copyText('streamlit-engine-py', text);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        title="Copiar basa_ai_engine.py"
+                        className="p-1.5 rounded-md bg-white/8 hover:bg-white/12 text-slate-200 cursor-pointer"
+                      >
+                        {copiedId === 'streamlit-engine-py' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <a
+                        href="/api/streamlit/export-engine"
+                        download="basa_ai_engine.py"
+                        title="Descargar basa_ai_engine.py"
+                        className="p-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  </div>
 
-            <div className="rounded-lg bg-[#0B0E14] border border-white/10 p-4 space-y-2 text-xs">
-              <p className="font-semibold text-white">Endpoints Activos para Streamlit &amp; Apps Externas</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px] text-slate-300">
-                <div>GET /streaming</div>
-                <div>GET /playlist · POST /playlist/agregar</div>
-                <div>GET /programacion · POST /programacion</div>
-                <div>POST /locutor (TTS WAV)</div>
-                <div>GET /api/radio/state</div>
-                <div>POST /api/radio/sync</div>
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0B0E14] border border-white/10 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-xs font-mono text-white truncate">auto_sync_basa.yml</p>
+                      <p className="text-[11px] text-slate-400 truncate">.github/workflows (cada 30 min)</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const text = await fetch('/api/streamlit/export-workflow').then((r) => r.text());
+                            await copyText('streamlit-workflow-yml', text);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        title="Copiar auto_sync_basa.yml"
+                        className="p-1.5 rounded-md bg-white/8 hover:bg-white/12 text-slate-200 cursor-pointer"
+                      >
+                        {copiedId === 'streamlit-workflow-yml' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <a
+                        href="/api/streamlit/export-workflow"
+                        download="auto_sync_basa.yml"
+                        title="Descargar auto_sync_basa.yml"
+                        className="p-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0B0E14] border border-white/10 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-xs font-mono text-white truncate">.streamlit/config.toml</p>
+                      <p className="text-[11px] text-slate-400 truncate">Tema oscuro idéntico a Studio</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href="/api/streamlit/export-config"
+                        download="config.toml"
+                        title="Descargar config.toml"
+                        className="p-1.5 rounded-md bg-white/10 hover:bg-white/15 text-white"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handlePingStreamlit}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Sincronizar y Probar Pulso</span>
+                </button>
+                <span className="text-[11px] text-slate-400">
+                  En GitHub Actions agrega el secreto <span className="font-mono text-slate-200">BASA_BACKEND_URL</span> una sola vez para auto-actualización continua.
+                </span>
+              </div>
+
+              {pingResult && (
+                <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3.5 py-2">
+                  {pingResult}
+                </p>
+              )}
+
+              <div className="rounded-lg bg-[#0B0E14] border border-white/10 p-4 space-y-2 text-xs">
+                <p className="font-semibold text-white">Endpoints Activos del Motor Autónomo</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px] text-slate-300">
+                  <div>GET /api/streamlit/live-manifest</div>
+                  <div>GET /api/streamlit/export-engine</div>
+                  <div>GET /api/streamlit/export-workflow</div>
+                  <div>POST /api/github/sync-streamlit</div>
+                  <div>GET /streaming · POST /locutor</div>
+                  <div>GET /playlist · GET /programacion</div>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="lg:col-span-5 rounded-xl border border-white/10 bg-[#121722] p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h4 className="text-sm font-semibold text-white">Estado en Vivo (/streaming)</h4>
-              <button
-                type="button"
-                onClick={fetchScheduleAndStreaming}
-                className="text-xs text-rose-400 hover:text-rose-300 cursor-pointer"
-              >
-                Refrescar
-              </button>
-            </div>
-            <pre className="rounded-lg bg-[#0B0E14] border border-white/10 p-3.5 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-80">
-              {JSON.stringify(
-                streamingSnapshot || {
-                  estado: isBandAPlaying || bandB.isPlaying ? 'En vivo' : 'En espera',
-                  bandA: currentTrack?.title || 'Sin pista',
-                  bandB: bandB.currentItem?.title || 'Sin pista',
-                },
-                null,
-                2
+          <div className="lg:col-span-5 space-y-4">
+            <div className="rounded-xl border border-white/10 bg-[#121722] p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-white">
+                  Manifiesto Dinámico (/api/streamlit/live-manifest)
+                </h4>
+                <button
+                  type="button"
+                  onClick={fetchScheduleAndStreaming}
+                  className="text-xs text-rose-400 hover:text-rose-300 cursor-pointer"
+                >
+                  Refrescar
+                </button>
+              </div>
+              {liveManifest ? (
+                <div className="space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>{liveManifest.stationName}</span>
+                    <span className="font-mono text-amber-300">v{liveManifest.version}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 rounded-lg bg-[#0B0E14] border border-white/10 p-3 text-center">
+                    <div>
+                      <p className="text-[11px] text-slate-400">Menús</p>
+                      <p className="font-semibold text-white">{liveManifest.menus.length}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-slate-400">Géneros</p>
+                      <p className="font-semibold text-white">{liveManifest.genres.length}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-slate-400">Pistas</p>
+                      <p className="font-semibold text-white">{liveManifest.playlistCount}</p>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Menús leídos por Streamlit: {liveManifest.menus.join(' · ')}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">Cargando manifiesto en vivo...</p>
               )}
-            </pre>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-[#121722] p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-white">Estado en Vivo (/streaming)</h4>
+              </div>
+              <pre className="rounded-lg bg-[#0B0E14] border border-white/10 p-3.5 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-72">
+                {JSON.stringify(
+                  streamingSnapshot || {
+                    estado: isBandAPlaying || bandB.isPlaying ? 'En vivo' : 'En espera',
+                    bandA: currentTrack?.title || 'Sin pista',
+                    bandB: bandB.currentItem?.title || 'Sin pista',
+                  },
+                  null,
+                  2
+                )}
+              </pre>
+            </div>
           </div>
         </div>
       )}
