@@ -138,7 +138,7 @@ export default function App() {
   });
   const [streamlitStatus, setStreamlitStatus] = useState<StreamlitBridgeState>({
     connected: false,
-    streamlitAppUrl: 'https://basa-radio-o-emisora-online.streamlit.app/',
+    streamlitAppUrl: 'https://basa76-audio-video-ai-studio.streamlit.app/',
     lastHeartbeatMs: null,
     autoSyncEnabled: true,
   });

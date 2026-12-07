@@ -904,8 +904,42 @@ export const MasterControlAndStreamlitView: React.FC<MasterControlAndStreamlitVi
               </button>
             </div>
 
+            <div className="rounded-lg bg-[#0B0E14] border border-amber-500/30 p-4 space-y-2 text-xs">
+              <p className="font-semibold text-amber-300">
+                ¿Por qué Streamlit aún se ve blanco o con menú básico?
+              </p>
+              <p className="text-slate-300 leading-relaxed">
+                Streamlit Cloud ejecuta el archivo <span className="font-mono text-white">app.py</span> guardado en tu repositorio de GitHub. Para ver exactamente este mismo diseño oscuro, los 9 menús y la consola Dual-Band en Streamlit, reemplaza <span className="font-mono text-white">app.py</span> (y opcionalmente <span className="font-mono text-white">.streamlit/config.toml</span>) con los botones de abajo.
+              </p>
+            </div>
+
             <div className="space-y-2">
-              <label className="block text-xs text-slate-400">URL de tu Panel Streamlit</label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs text-slate-400">URL de tu Panel Streamlit</label>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateStreamlitUrl('https://basa76-audio-video-ai-studio.streamlit.app/')
+                    }
+                    className="text-amber-300 hover:underline cursor-pointer"
+                  >
+                    basa76-audio-video-ai-studio
+                  </button>
+                  <span className="text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateStreamlitUrl('https://basa-radio-o-emisora-online.streamlit.app/')
+                    }
+                    className="text-slate-400 hover:text-white hover:underline cursor-pointer"
+                  >
+                    basa-radio-o-emisora-online
+                  </button>
+                </div>
+              </div>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="url"
@@ -941,7 +975,36 @@ export const MasterControlAndStreamlitView: React.FC<MasterControlAndStreamlitVi
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Descargar app.py Conectado</span>
+                <span>Descargar app.py (Espejo AI Studio)</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const text = await fetch('/api/streamlit/export-app').then((r) => r.text());
+                    await copyText('streamlit-app-py', text);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-medium text-white cursor-pointer"
+              >
+                {copiedId === 'streamlit-app-py' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedId === 'streamlit-app-py' ? 'app.py Copiado' : 'Copiar app.py'}</span>
+              </button>
+
+              <a
+                href="/api/streamlit/export-config"
+                download="config.toml"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-medium text-white"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Tema Oscuro (.streamlit/config.toml)</span>
               </a>
             </div>
 

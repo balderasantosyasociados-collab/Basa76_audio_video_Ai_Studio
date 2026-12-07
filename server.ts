@@ -32,6 +32,18 @@ function sanitizeText(val: unknown, maxLen = 600): string {
 const app = express();
 app.use(express.json({ limit: '4mb' }));
 
+// Allow Streamlit Cloud & cross-device radio bridges to communicate with backend routes
+app.use((req: Request, res: Response, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 // Health check for live online validation
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
@@ -1000,64 +1012,234 @@ app.post('/api/streamlit/ping', (req: Request, res: Response) => {
   res.json({ ok: true, streamlit: liveRadioState.streamlit });
 });
 
+app.get('/api/streamlit/export-config', (_req: Request, res: Response) => {
+  const configToml = `[theme]
+base = "dark"
+primaryColor = "#E11D48"
+backgroundColor = "#0B0E14"
+secondaryBackgroundColor = "#121722"
+textColor = "#F4F6F9"
+font = "sans serif"
+
+[server]
+headless = true
+enableCORS = false
+enableXsrfProtection = false
+`;
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="config.toml"');
+  res.send(configToml);
+});
+
 app.get('/api/streamlit/export-app', (req: Request, res: Response) => {
   const hostProto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
   const hostName = req.headers['x-forwarded-host'] || req.get('host') || `localhost:${PORT}`;
-  const backendBase = process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-    ? process.env.APP_URL
-    : `${hostProto}://${hostName}`;
+  const rawBase =
+    process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
+      ? process.env.APP_URL
+      : `${hostProto}://${hostName}`;
+  const safeBackend = rawBase.replace(/"/g, '');
 
   const pythonApp = `import os
-import time
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
-st.set_page_config(page_title="BASA Radio Dual-Band · Control Streamlit", layout="wide")
-BACKEND = os.getenv("BACKEND", "${backendBase.replace(/"/g, '')}")
+st.set_page_config(
+    page_title="BASA Radio — Emisora Online & Estudio IA 5K",
+    page_icon="🎙️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-st.title("🎙️ BASA Radio Dual-Band IA — Panel Autónomo Streamlit")
-st.caption(f"Conectado automáticamente a: {BACKEND}")
+BACKEND = os.getenv("BACKEND", "${safeBackend}").rstrip("/")
 
+# Tema oscuro idéntico al Estudio BASA Radio en AI Studio (#0B0E14 / #0F131C / #121722)
+st.markdown(
+    """
+    <style>
+      .stApp, [data-testid="stAppViewContainer"] {
+        background-color: #0B0E14 !important;
+        color: #F4F6F9 !important;
+      }
+      [data-testid="stSidebar"] {
+        background-color: #0F131C !important;
+        border-right: 1px solid rgba(255,255,255,0.08);
+      }
+      [data-testid="stHeader"] {
+        background-color: #0B0E14 !important;
+      }
+      .basa-card {
+        background-color: #121722;
+        border: 1px solid rgba(255,255,255,0.10);
+        border-radius: 12px;
+        padding: 18px;
+        margin-bottom: 14px;
+      }
+      .stButton > button, .stDownloadButton > button {
+        background-color: #E11D48 !important;
+        color: #FFFFFF !important;
+        border: none !important;
+        border-radius: 8px !important;
+        font-weight: 600 !important;
+      }
+      .stTextInput input, .stTextArea textarea, .stSelectbox div[data-baseweb="select"] {
+        background-color: #0B0E14 !important;
+        color: #F4F6F9 !important;
+        border-color: rgba(255,255,255,0.14) !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# Ping autónomo hacia el Estudio Master
 try:
-    requests.post(f"{BACKEND}/api/streamlit/ping", json={"source": "streamlit-cloud", "appUrl": ""}, timeout=3)
+    requests.post(
+        f"{BACKEND}/api/streamlit/ping",
+        json={"source": "streamlit-cloud", "appUrl": "https://basa76-audio-video-ai-studio.streamlit.app/"},
+        timeout=3,
+    )
 except Exception:
     pass
 
-col_a, col_b = st.columns(2)
-with col_a:
-    if st.button("🔄 Sincronizar Estado Dual-Band"):
+MENU_ITEMS = [
+    "Estudio en Vivo",
+    "IA Musical Autónoma",
+    "Crear Espacio",
+    "Cine y Series 5K HD",
+    "Control Master & Streamlit",
+    "Mi Música",
+    "Programas y Listas",
+    "Emisoras Online",
+    "Ecualizador y Ajustes",
+]
+
+with st.sidebar:
+    st.markdown("## 🎙️ BASA Radio")
+    st.caption("Emisora Dual-Band & Estudio IA 5K")
+    view_mode = st.radio(
+        "Modo de Visualización",
+        ["Estudio Completo (Igual a AI Studio)", "Panel Nativo Streamlit (API)"],
+        index=0,
+    )
+    st.divider()
+    active_menu = st.radio("Menú Principal", MENU_ITEMS, index=0)
+    st.divider()
+    st.markdown(f"[Abrir Estudio en Pantalla Completa]({BACKEND})")
+    st.markdown(f"[Modo Auto IA / TV / Móvil]({BACKEND}/?listen=1)")
+
+if view_mode == "Estudio Completo (Igual a AI Studio)":
+    st.markdown(
+        f"""
+        <div class="basa-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div style="font-size:12px;color:#F59E0B;font-weight:600;">CONEXIÓN EN VIVO · MODO ESPEJO AI STUDIO</div>
+            <div style="font-size:18px;font-weight:700;color:#FFFFFF;">BASA Radio — {active_menu}</div>
+          </div>
+          <a href="{BACKEND}" target="_blank" style="background:#E11D48;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-size:12px;font-weight:600;">
+            Abrir en Pestaña Nueva ↗
+          </a>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    components.iframe(BACKEND, height=880, scrolling=True)
+else:
+    st.markdown(f"### {active_menu} · Control Directo Streamlit")
+    estado = {}
+    try:
         estado = requests.get(f"{BACKEND}/streaming", timeout=6).json()
-        st.json(estado)
+    except Exception as err:
+        st.warning(f"Conectando con el estudio ({err})...")
 
-with col_b:
-    if st.button("📻 Ver Programación 24/7"):
-        prog = requests.get(f"{BACKEND}/programacion", timeout=6).json()
-        st.json(prog)
+    col1, col2 = st.columns(2)
+    with col1:
+        band_a = estado.get("dualBand", {}).get("bandA", {})
+        st.markdown('<div class="basa-card">', unsafe_allow_html=True)
+        st.markdown("**BANDA A · Estrenos y Nuevo Producido**")
+        st.write(band_a.get("title", "En espera"))
+        st.caption(f"{band_a.get('artist', 'BASA Auto-DJ')} · {band_a.get('genre', 'Global Mix')}")
+        st.markdown("</div>", unsafe_allow_html=True)
+    with col2:
+        band_b = estado.get("dualBand", {}).get("bandB", {})
+        st.markdown('<div class="basa-card">', unsafe_allow_html=True)
+        st.markdown("**BANDA B · Archivo Aleatorio (Temas y Cine 5K)**")
+        st.write(band_b.get("title", "Archivo Aleatorio 24/7"))
+        st.caption(f"{band_b.get('artist', 'Vault Música & Cine')} · {band_b.get('genre', 'Aleatorio')}")
+        st.markdown("</div>", unsafe_allow_html=True)
 
-st.subheader("Locutor Automático IA")
-texto = st.text_area("Guion para locución en vivo", "Están escuchando BASA Radio Dual-Band en vivo para todo el mundo.")
-if st.button("Generar y Emitir Locución"):
-    r = requests.post(f"{BACKEND}/locutor", json={"texto": texto}, timeout=30)
-    data = r.json()
-    if r.ok and data.get("url"):
-        st.success("Locución generada en vivo")
-        st.audio(f"{BACKEND}{data['url']}")
-    else:
-        st.error(data.get("error", "Error generando locución"))
+    if active_menu in ["Estudio en Vivo", "Control Master & Streamlit"]:
+        st.subheader("Locutor IA en Vivo")
+        texto = st.text_area(
+            "Guion para locución",
+            "Estás escuchando BASA Radio Dual-Band en vivo para todo el mundo.",
+        )
+        if st.button("Generar y Emitir Locución IA"):
+            r = requests.post(f"{BACKEND}/locutor", json={"texto": texto}, timeout=30)
+            data = r.json()
+            if r.ok and data.get("url"):
+                st.success("Locución generada al aire")
+                st.audio(f"{BACKEND}{data['url']}")
+            else:
+                st.error(data.get("error", "Error generando locución"))
 
-st.subheader("Playlist Dual-Band (Banda A / Banda B)")
-with st.form("add_track"):
-    titulo = st.text_input("Título")
-    artista = st.text_input("Artista")
-    genero = st.text_input("Género", "Global Mix")
-    banda = st.selectbox("Emisora", ["A", "B"])
-    url = st.text_input("URL del stream o archivo", f"{BACKEND}/api/radio/state")
-    if st.form_submit_button("Agregar a Emisora Online"):
-        res = requests.post(f"{BACKEND}/playlist/agregar", json={"titulo": titulo, "artista": artista, "genero": genero, "banda": banda, "url": url}, timeout=6)
-        st.success("Agregado correctamente")
+        st.subheader("Director Master IA")
+        directiva = st.text_input("Directriz global", "Alternar música mundial, estrenos en Banda A y cine 5K en Banda B.")
+        if st.button("Ejecutar Dirección Master IA"):
+            r = requests.post(f"{BACKEND}/api/ai/master-director", json={"directive": directiva}, timeout=30)
+            if r.ok:
+                st.json(r.json())
+            else:
+                st.error(r.text)
 
-playlist = requests.get(f"{BACKEND}/playlist", timeout=6).json()
-st.dataframe(playlist)
+    elif active_menu == "IA Musical Autónoma":
+        st.subheader("Crear Tema Musical IA con Prompt")
+        prompt = st.text_area("Describe la canción o tendencia", "Reggaetón melódico futurista sobre noches de radio digital")
+        genero = st.selectbox("Género Mundial", ["Reggaetón Melódico", "Salsa Brava", "Afrobeats", "Bachata Urbana", "Synthwave", "K-Pop", "House Electrónico"])
+        if st.button("Componer Tema y Letra IA"):
+            r = requests.post(f"{BACKEND}/api/ai/compose", json={"prompt": prompt, "genre": genero, "language": "Español"}, timeout=30)
+            if r.ok:
+                st.json(r.json())
+            else:
+                st.error(r.text)
+
+    elif active_menu in ["Crear Espacio", "Cine y Series 5K HD"]:
+        st.subheader("Crear Música, Video, Serie o Película 5K")
+        idea = st.text_area("Escribe una palabra, oración o tema completo")
+        formato = st.selectbox("Formato", ["series", "movie", "video", "music"])
+        if st.button("Generar Producción 5K"):
+            r = requests.post(
+                f"{BACKEND}/api/ai/create-production",
+                json={"promptInput": idea, "format": formato, "resolution": "5K"},
+                timeout=40,
+            )
+            if r.ok:
+                st.json(r.json())
+            else:
+                st.error(r.text)
+
+    elif active_menu in ["Mi Música", "Programas y Listas", "Emisoras Online", "Ecualizador y Ajustes"]:
+        st.subheader("Playlist Activa y Programación 24/7")
+        with st.form("add_track_form"):
+            titulo = st.text_input("Título")
+            artista = st.text_input("Artista")
+            genero = st.text_input("Género", "Global Mix")
+            banda = st.selectbox("Emisora", ["A", "B"])
+            url = st.text_input("URL del track o stream", f"{BACKEND}/api/radio/state")
+            if st.form_submit_button("Agregar a Emisora Online"):
+                r = requests.post(
+                    f"{BACKEND}/playlist/agregar",
+                    json={"titulo": titulo, "artista": artista, "genero": genero, "banda": banda, "url": url},
+                    timeout=8,
+                )
+                if r.ok:
+                    st.success("Agregado a la emisora online")
+        try:
+            st.dataframe(requests.get(f"{BACKEND}/playlist", timeout=6).json())
+            st.json(requests.get(f"{BACKEND}/programacion", timeout=6).json())
+        except Exception as err:
+            st.error(str(err))
 `;
 
   res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
