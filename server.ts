@@ -29,6 +29,127 @@ function sanitizeText(val: unknown, maxLen = 600): string {
   return val.trim().slice(0, maxLen);
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const status = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
+  if (status === 503 || status === 429 || status === 500 || status === 502 || status === 504) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+    msg
+  );
+}
+
+function extractGeminiErrorDetails(
+  err: unknown,
+  fallbackMessage: string
+): { httpStatus: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  let parsedCode: number | undefined;
+  let parsedStatus = '';
+  let parsedMessage = '';
+
+  const jsonStart = raw.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const obj = JSON.parse(raw.slice(jsonStart)) as {
+        error?: { code?: number; status?: string; message?: string };
+      };
+      if (obj?.error) {
+        parsedCode = obj.error.code;
+        parsedStatus = obj.error.status || '';
+        parsedMessage = obj.error.message || '';
+      }
+    } catch {
+      // ignore non-JSON tail
+    }
+  }
+
+  const code =
+    parsedCode ??
+    ((err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code);
+
+  if (code === 503 || parsedStatus === 'UNAVAILABLE' || /503|UNAVAILABLE|high demand/i.test(raw)) {
+    return {
+      httpStatus: 503,
+      message:
+        'El motor de IA experimenta un pico momentáneo de demanda (503). Ya intentamos reintentos y respaldo; espera unos segundos y vuelve a intentar.',
+    };
+  }
+  if (code === 429 || parsedStatus === 'RESOURCE_EXHAUSTED' || /429|RESOURCE_EXHAUSTED/i.test(raw)) {
+    return {
+      httpStatus: 429,
+      message:
+        'Límite temporal de peticiones alcanzado (429). Intenta nuevamente en unos momentos o revisa tu plan en Settings > Secrets.',
+    };
+  }
+  if (code === 403 || code === 400 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+    return {
+      httpStatus: code || 400,
+      message:
+        'Verifica tu clave de Gemini en el panel Settings > Secrets de AI Studio.',
+    };
+  }
+
+  return {
+    httpStatus: typeof code === 'number' && code >= 400 && code < 600 ? code : 500,
+    message: parsedMessage || raw || fallbackMessage,
+  };
+}
+
+type GenerateContentParams = Parameters<GoogleGenAI['models']['generateContent']>[0];
+type GenerateContentResult = Awaited<ReturnType<GoogleGenAI['models']['generateContent']>>;
+
+async function generateContentResilient(
+  ai: GoogleGenAI,
+  params: Omit<GenerateContentParams, 'model'>,
+  models: string[] = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+): Promise<GenerateContentResult> {
+  let lastError: unknown;
+  for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+    const model = models[mIdx];
+    const maxAttempts = mIdx === 0 ? 3 : 2;
+
+    // Adjust thinkingConfig safely for fallback models such as gemini-3.1-flash-lite
+    const tunedConfig = params.config ? { ...params.config } : undefined;
+    if (tunedConfig && model === 'gemini-3.1-flash-lite' && 'thinkingConfig' in tunedConfig) {
+      delete tunedConfig.thinkingConfig;
+    }
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        return await ai.models.generateContent({
+          ...params,
+          ...(tunedConfig ? { config: tunedConfig } : {}),
+          model,
+        });
+      } catch (err) {
+        lastError = err;
+        if (!isTransientGeminiError(err)) {
+          throw err;
+        }
+        const delayMs = 650 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+        await sleep(delayMs);
+      }
+    }
+  }
+  throw lastError;
+}
+
+async function generateTtsResilient(
+  ai: GoogleGenAI,
+  params: Omit<GenerateContentParams, 'model'>
+): Promise<GenerateContentResult> {
+  return generateContentResilient(ai, params, [
+    'gemini-3.8-flash-lite-tts',
+    'gemini-3.8-flash-tts',
+  ]);
+}
+
 const app = express();
 app.use(express.json({ limit: '4mb' }));
 
@@ -99,8 +220,7 @@ Devuelve EXCLUSIVAMENTE un bloque JSON válido con este formato exacto:
 \`\`\`
 Incluye 6 tendencias diversas, reales y actuales.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentResilient(ai, {
       contents: prompt,
       config: {
         tools: [{ googleSearch: {} }],
@@ -146,8 +266,11 @@ Incluye 6 tendencias diversas, reales y actuales.`;
       updatedAt: Date.now(),
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error consultando tendencias con Gemini.';
-    res.status(500).json({ error: message });
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'Error consultando tendencias con Gemini.'
+    );
+    res.status(httpStatus).json({ error: message });
   }
 });
 
@@ -188,8 +311,7 @@ Reglas estrictas para la parte musical:
 - "vocalHookText": 2 a 4 líneas cortas del coro listas para ser cantadas/interpretadas por el sintetizador vocal.
 - "sunoPrompt": prompt maestro en inglés y español estilo Suno AI / Mureka / Gemini Music / ChatGPT Music con descripción sónica detallada.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentResilient(ai, {
       contents: userInstruction,
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -255,8 +377,11 @@ Reglas estrictas para la parte musical:
     const data = JSON.parse((response.text || '{}').trim());
     res.json(data);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error componiendo canción con IA.';
-    res.status(500).json({ error: message });
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'Error componiendo canción con IA.'
+    );
+    res.status(httpStatus).json({ error: message });
   }
 });
 
@@ -282,8 +407,7 @@ app.post('/api/ai/vocal', async (req: Request, res: Response) => {
   }
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
+    const response = await generateTtsResilient(ai, {
       contents: [
         {
           role: 'user',
@@ -318,8 +442,8 @@ app.post('/api/ai/vocal', async (req: Request, res: Response) => {
       mimeType: 'audio/wav',
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error generando voz IA.';
-    res.status(500).json({ error: message });
+    const { httpStatus, message } = extractGeminiErrorDetails(err, 'Error generando voz IA.');
+    res.status(httpStatus).json({ error: message });
   }
 });
 
@@ -464,8 +588,7 @@ Genera una producción cinematográfica y musical COMPLETA en JSON estricto:
 - "bassNotes": 8 notas MIDI enteras (31..52).
 - "melodyNotes": 16 notas MIDI enteras (60..84).`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentResilient(ai, {
       contents: prompt,
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -565,8 +688,93 @@ Genera una producción cinematográfica y musical COMPLETA en JSON estricto:
       promptInput,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error generando la producción creativa.';
-    res.status(500).json({ error: message });
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'Error generando la producción creativa.'
+    );
+    res.status(httpStatus).json({ error: message });
+  }
+});
+
+// 5b. Expand or Append Movie/Series Scene with AI
+app.post('/api/ai/expand-scene', async (req: Request, res: Response) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+    });
+    return;
+  }
+
+  const productionTitle = sanitizeText(req.body?.productionTitle, 160) || 'Producción Original BASA';
+  const genre = sanitizeText(req.body?.genre, 100) || 'Drama Cinematográfico';
+  const studioStyle = sanitizeText(req.body?.studioStyle, 100) || 'BASA Studios';
+  const synopsis = sanitizeText(req.body?.synopsis, 2500);
+  const existingScenesSummary = sanitizeText(req.body?.existingScenesSummary, 2500);
+  const instruction = sanitizeText(req.body?.instruction, 600);
+  const mode = req.body?.mode === 'enhance' ? 'enhance' : 'append';
+  const sceneTitle = sanitizeText(req.body?.scene?.title, 140);
+  const sceneVisual = sanitizeText(req.body?.scene?.visualDescription, 800);
+  const sceneDialogue = sanitizeText(req.body?.scene?.dialogue, 600);
+  const nextIndex = Math.max(1, Math.min(50, Number(req.body?.nextIndex || 1)));
+
+  try {
+    const prompt =
+      mode === 'enhance'
+        ? `Eres Guionista y Director de Fotografía 5K para "${productionTitle}" (${genre}, estilo ${studioStyle}).
+Sinopsis de la obra: "${synopsis}"
+Escena actual #${nextIndex} ("${sceneTitle}"):
+- Descripción visual actual: "${sceneVisual}"
+- Diálogo actual: "${sceneDialogue}"
+${instruction ? `Instrucción del creador para ampliar o transformar esta escena: "${instruction}"` : 'Enriquece y amplía esta escena con mayor fuerza dramática, detalle cinematográfico 5K y diálogo inolvidable.'}
+
+Devuelve EXCLUSIVAMENTE JSON con: "title", "durationLabel" (ej. "05:30"), "visualDescription" (3-5 frases ricas), "cameraAndLighting" (ej. "IMAX 65mm · Luz dorada anamórfica"), "dialogue", y "accentColor" (hex como "#E11D48" o "#F59E0B").`
+        : `Eres Guionista y Director de Cine para "${productionTitle}" (${genre}, estilo ${studioStyle}).
+Sinopsis de la obra: "${synopsis}"
+Escenas existentes hasta ahora:
+${existingScenesSummary || 'Inicio de la obra'}
+${instruction ? `Idea o dirección para esta nueva escena #${nextIndex}: "${instruction}"` : `Escribe la escena #${nextIndex} continuando la historia con progresión dramática natural e impactante.`}
+
+Devuelve EXCLUSIVAMENTE JSON con: "title", "durationLabel" (ej. "04:45"), "visualDescription" (3-5 frases cinematográficas ricas), "cameraAndLighting" (ej. "Plano secuencia · Luz azul nocturna"), "dialogue" (línea clave o narración), y "accentColor" (hex válido).`;
+
+    const response = await generateContentResilient(ai, {
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            durationLabel: { type: Type.STRING },
+            visualDescription: { type: Type.STRING },
+            cameraAndLighting: { type: Type.STRING },
+            dialogue: { type: Type.STRING },
+            accentColor: { type: Type.STRING },
+          },
+          required: [
+            'title',
+            'durationLabel',
+            'visualDescription',
+            'cameraAndLighting',
+            'dialogue',
+            'accentColor',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text || '{}').trim());
+    res.json({
+      index: nextIndex,
+      ...parsed,
+    });
+  } catch (err) {
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'No se pudo ampliar la escena con IA.'
+    );
+    res.status(httpStatus).json({ error: message });
   }
 });
 
@@ -626,8 +834,7 @@ Genera un JSON estricto con estrategias accionables de alto CTR, retención inic
 - "shortsHooks": 3 ideas de cortes verticales (YouTube Shorts / TikTok / Reels) enlazados al Estreno principal.
 - "viralSocialPost": Publicación lista para compartir el Estreno en WhatsApp, X, Instagram, Facebook y Telegram.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentResilient(ai, {
       contents: prompt,
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -667,8 +874,11 @@ Genera un JSON estricto con estrategias accionables de alto CTR, retención inic
     const data = JSON.parse((response.text || '{}').trim());
     res.json(data);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error generando el plan de estreno YouTube.';
-    res.status(500).json({ error: message });
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'Error generando el plan de estreno YouTube.'
+    );
+    res.status(httpStatus).json({ error: message });
   }
 });
 
@@ -800,8 +1010,7 @@ app.post('/locutor', async (req: Request, res: Response) => {
   }
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
+    const response = await generateTtsResilient(ai, {
       contents: [
         {
           role: 'user',
@@ -853,8 +1062,11 @@ app.post('/locutor', async (req: Request, res: Response) => {
       mimeType: 'audio/wav',
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error generando locución IA.';
-    res.status(500).json({ error: message });
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'Error generando locución IA.'
+    );
+    res.status(httpStatus).json({ error: message });
   }
 });
 
@@ -1661,8 +1873,7 @@ Genera una decisión ejecutiva en JSON estricto con:
 - "liveHostAnnouncement": guion corto (30-45 palabras) listo para que el locutor IA lo anuncie al aire ahora mismo mencionando Banda A y Banda B.
 - "programSchedule": exactamente 4 bloques horarios optimizados con "id", "timeRange", "showTitle", "band" ("Band A · Estrenos", "Band B · Aleatorio", o "Dual-Band Simultáneo"), "genreFocus", "hostMode", "active" (boolean).`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentResilient(ai, {
       contents: prompt,
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -1711,8 +1922,11 @@ Genera una decisión ejecutiva en JSON estricto con:
     }
     res.json(data);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error ejecutando el Director Master IA.';
-    res.status(500).json({ error: message });
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'Error ejecutando el Director Master IA.'
+    );
+    res.status(httpStatus).json({ error: message });
   }
 });
 
@@ -1759,8 +1973,7 @@ Genera un plan completo y realista de monetización y publicación multi-red en 
   - "callToAction" (llamado a la acción orientado a monetización y retención)
 - "automationChecklist": 5 pasos claros para activar la publicación y el cobro automático en cada plataforma.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentResilient(ai, {
       contents: prompt,
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -1814,8 +2027,11 @@ Genera un plan completo y realista de monetización y publicación multi-red en 
       createdAtMs: Date.now(),
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error generando el motor de monetización.';
-    res.status(500).json({ error: message });
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'Error generando el motor de monetización.'
+    );
+    res.status(httpStatus).json({ error: message });
   }
 });
 

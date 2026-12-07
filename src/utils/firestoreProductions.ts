@@ -56,6 +56,40 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
   }
 }
 
+function serializeCharactersSafe(characters: ProductionCharacter[]): string {
+  const sanitized = (characters || []).slice(0, 12).map((c) => ({
+    name: nonEmpty(c.name, 'Personaje', 80),
+    role: nonEmpty(c.role, 'Reparto', 80),
+    description: String(c.description || '').trim().slice(0, 320),
+  }));
+  let json = JSON.stringify(sanitized);
+  while (json.length > 5900 && sanitized.length > 1) {
+    sanitized.pop();
+    json = JSON.stringify(sanitized);
+  }
+  return json.length <= 6000 ? json : '[]';
+}
+
+function serializeScenesSafe(scenes: ProductionScene[]): string {
+  const sanitized = (scenes || []).slice(0, 30).map((sc, idx) => ({
+    index: idx + 1,
+    title: nonEmpty(sc.title, `Escena ${idx + 1}`, 120),
+    durationLabel: nonEmpty(sc.durationLabel, '04:00', 24),
+    visualDescription: String(sc.visualDescription || '').trim().slice(0, 900),
+    cameraAndLighting: nonEmpty(sc.cameraAndLighting, '5K Anamórfico', 160),
+    dialogue: String(sc.dialogue || '').trim().slice(0, 500),
+    accentColor: /^#[0-9a-fA-F]{6}$/.test(String(sc.accentColor || ''))
+      ? String(sc.accentColor)
+      : '#E11D48',
+  }));
+  let json = JSON.stringify(sanitized);
+  while (json.length > 19800 && sanitized.length > 1) {
+    sanitized.pop();
+    json = JSON.stringify(sanitized);
+  }
+  return json.length <= 20000 ? json : '[]';
+}
+
 export function mapFirestoreDocToProduction(
   docData: Record<string, unknown>
 ): CreativeProduction {
@@ -194,8 +228,8 @@ export async function createUserProduction(
     chordProgressionJson: JSON.stringify(draft.chordProgression || []).slice(0, 1000),
     bassNotesJson: JSON.stringify(draft.bassNotes || []).slice(0, 500),
     melodyNotesJson: JSON.stringify(draft.melodyNotes || []).slice(0, 500),
-    charactersJson: JSON.stringify(draft.characters || []).slice(0, 6000),
-    scenesJson: JSON.stringify(draft.scenes || []).slice(0, 20000),
+    charactersJson: serializeCharactersSafe(draft.characters || []),
+    scenesJson: serializeScenesSafe(draft.scenes || []),
     contractSigned: false,
     isPaid: false,
     licenseTier: 'none',
@@ -326,8 +360,8 @@ export async function togglePublicCatalogStatus(
         chordProgressionJson: JSON.stringify(production.chordProgression || []).slice(0, 1000),
         bassNotesJson: JSON.stringify(production.bassNotes || []).slice(0, 500),
         melodyNotesJson: JSON.stringify(production.melodyNotes || []).slice(0, 500),
-        charactersJson: JSON.stringify(production.characters || []).slice(0, 6000),
-        scenesJson: JSON.stringify(production.scenes || []).slice(0, 20000),
+        charactersJson: serializeCharactersSafe(production.characters || []),
+        scenesJson: serializeScenesSafe(production.scenes || []),
         contractSigned: production.contractSigned,
         ...(production.contractSignerName
           ? { contractSignerName: production.contractSignerName.slice(0, 140) }
@@ -365,24 +399,30 @@ export async function deleteUserProduction(
   }
 }
 
+export interface ProductionUpdateFields {
+  title: string;
+  genre: string;
+  rating?: string;
+  logline: string;
+  synopsis: string;
+  lyrics: string;
+  soundtrackPrompt?: string;
+  studioStyle: string;
+  targetPlatform: string;
+  resolution: CreativeProduction['resolution'];
+  bpm: number;
+  drumStyle: DrumStyle;
+  characters?: ProductionCharacter[];
+  scenes?: ProductionScene[];
+}
+
 export async function updateUserProductionMetadata(
   userId: string,
   production: CreativeProduction,
-  updates: {
-    title: string;
-    genre: string;
-    logline: string;
-    synopsis: string;
-    lyrics: string;
-    studioStyle: string;
-    targetPlatform: string;
-    resolution: CreativeProduction['resolution'];
-    bpm: number;
-    drumStyle: DrumStyle;
-  }
+  updates: ProductionUpdateFields
 ): Promise<void> {
   const path = `users/${userId}/productions/${production.id}`;
-  const cleanPayload = {
+  const cleanPayload: Record<string, unknown> = {
     title: nonEmpty(updates.title, production.title, 160),
     genre: nonEmpty(updates.genre, production.genre, 100),
     logline: nonEmpty(updates.logline, production.logline, 500),
@@ -395,6 +435,19 @@ export async function updateUserProductionMetadata(
     drumStyle: normalizeDrumStyle(updates.drumStyle),
     updatedAt: serverTimestamp(),
   };
+
+  if (typeof updates.rating === 'string') {
+    cleanPayload.rating = nonEmpty(updates.rating, 'ATP', 20);
+  }
+  if (typeof updates.soundtrackPrompt === 'string') {
+    cleanPayload.soundtrackPrompt = updates.soundtrackPrompt.trim().slice(0, 1000);
+  }
+  if (Array.isArray(updates.characters)) {
+    cleanPayload.charactersJson = serializeCharactersSafe(updates.characters);
+  }
+  if (Array.isArray(updates.scenes)) {
+    cleanPayload.scenesJson = serializeScenesSafe(updates.scenes);
+  }
 
   try {
     await updateDoc(doc(db, 'users', userId, 'productions', production.id), cleanPayload);

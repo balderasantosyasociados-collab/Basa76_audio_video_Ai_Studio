@@ -30,13 +30,14 @@ import {
   BandBState,
   BroadcastProgramSlot,
   CreativeProduction,
-  DrumStyle,
   MonetizationCampaign,
   NavSection,
   StreamlitBridgeState,
   Track,
 } from '../types/radio';
 import { formatTime } from '../utils/id3Parser';
+import { ProductionUpdateFields } from '../utils/firestoreProductions';
+import { ProductionFullEditor } from './ProductionFullEditor';
 
 interface MasterControlAndStreamlitViewProps {
   user: User | null;
@@ -59,18 +60,7 @@ interface MasterControlAndStreamlitViewProps {
   onPublishAiSong: (song: AiGeneratedSong, playImmediately?: boolean) => Promise<void>;
   onUpdateProductionMetadata: (
     production: CreativeProduction,
-    updates: {
-      title: string;
-      genre: string;
-      logline: string;
-      synopsis: string;
-      lyrics: string;
-      studioStyle: string;
-      targetPlatform: string;
-      resolution: CreativeProduction['resolution'];
-      bpm: number;
-      drumStyle: DrumStyle;
-    }
+    updates: ProductionUpdateFields
   ) => Promise<void>;
   onTogglePublicCatalog: (production: CreativeProduction, makePublic: boolean) => Promise<void>;
   onDeleteProduction: (productionId: string) => Promise<void>;
@@ -1668,132 +1658,15 @@ export const MasterControlAndStreamlitView: React.FC<MasterControlAndStreamlitVi
         </div>
       )}
 
-      {/* Production Metadata Inline Edit Modal */}
+      {/* Full Movie & Scene Editor Modal */}
       {editingProd && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setSavingEdit(true);
-              try {
-                await onUpdateProductionMetadata(editingProd, {
-                  title: editingProd.title,
-                  genre: editingProd.genre,
-                  logline: editingProd.logline,
-                  synopsis: editingProd.synopsis,
-                  lyrics: editingProd.lyrics,
-                  studioStyle: editingProd.studioStyle,
-                  targetPlatform: editingProd.targetPlatform,
-                  resolution: editingProd.resolution,
-                  bpm: editingProd.bpm,
-                  drumStyle: editingProd.drumStyle,
-                });
-                setEditingProd(null);
-              } finally {
-                setSavingEdit(false);
-              }
-            }}
-            className="w-full max-w-lg rounded-xl border border-white/15 bg-[#121722] p-6 space-y-4 my-8"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-white">Editar Producción 5K Master</h3>
-              <button
-                type="button"
-                onClick={() => setEditingProd(null)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Título</label>
-                <input
-                  type="text"
-                  required
-                  value={editingProd.title}
-                  onChange={(e) => setEditingProd({ ...editingProd, title: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Género</label>
-                <input
-                  type="text"
-                  required
-                  value={editingProd.genre}
-                  onChange={(e) => setEditingProd({ ...editingProd, genre: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Resolución</label>
-                <select
-                  value={editingProd.resolution}
-                  onChange={(e) =>
-                    setEditingProd({
-                      ...editingProd,
-                      resolution: e.target.value as CreativeProduction['resolution'],
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-                >
-                  <option value="5K">5K High HD</option>
-                  <option value="4K">4K Ultra HD</option>
-                  <option value="1080p">Full HD 1080p</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">BPM</label>
-                <input
-                  type="number"
-                  min={60}
-                  max={200}
-                  value={editingProd.bpm}
-                  onChange={(e) =>
-                    setEditingProd({ ...editingProd, bpm: Number(e.target.value) || 105 })
-                  }
-                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white font-mono"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Logline</label>
-              <input
-                type="text"
-                required
-                value={editingProd.logline}
-                onChange={(e) => setEditingProd({ ...editingProd, logline: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Sinopsis</label>
-              <textarea
-                rows={3}
-                value={editingProd.synopsis}
-                onChange={(e) => setEditingProd({ ...editingProd, synopsis: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingProd(null)}
-                className="px-4 py-2 rounded-lg text-xs text-slate-300 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={savingEdit}
-                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
-              >
-                {savingEdit ? 'Guardando...' : 'Guardar Cambios'}
-              </button>
-            </div>
-          </form>
-        </div>
+        <ProductionFullEditor
+          production={editingProd}
+          isOwner={Boolean(user && editingProd.ownerId === user.uid)}
+          onSave={onUpdateProductionMetadata}
+          onDelete={onDeleteProduction}
+          onClose={() => setEditingProd(null)}
+        />
       )}
     </div>
   );

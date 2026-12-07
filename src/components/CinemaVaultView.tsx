@@ -12,10 +12,19 @@ import {
   Search,
   LogIn,
   PlusCircle,
+  Pencil,
+  Sparkles,
+  Loader2,
 } from 'lucide-react';
 import { CreativeProduction, LicenseTier, ProductionFormat } from '../types/radio';
+import { ProductionUpdateFields } from '../utils/firestoreProductions';
+import {
+  createSpeakers2020MovieDraft,
+  CreativeProductionDraft,
+} from '../utils/featuredStoryMovie';
 import { CinemaPlayerModal } from './CinemaPlayerModal';
 import { CopyrightContractModal, PaymentGateModal } from './ContractAndPaymentModals';
+import { ProductionFullEditor } from './ProductionFullEditor';
 
 interface CinemaVaultViewProps {
   user: User | null;
@@ -23,6 +32,11 @@ interface CinemaVaultViewProps {
   publicCatalog: CreativeProduction[];
   onSignIn: () => Promise<void>;
   onOpenCreativeStudio: () => void;
+  onCreateProduction: (draft: CreativeProductionDraft) => Promise<void>;
+  onUpdateProduction: (
+    production: CreativeProduction,
+    updates: ProductionUpdateFields
+  ) => Promise<void>;
   onSignContract: (
     production: CreativeProduction,
     signerName: string,
@@ -58,6 +72,8 @@ export const CinemaVaultView: React.FC<CinemaVaultViewProps> = ({
   publicCatalog,
   onSignIn,
   onOpenCreativeStudio,
+  onCreateProduction,
+  onUpdateProduction,
   onSignContract,
   onUnlockPayment,
   onTogglePublic,
@@ -68,9 +84,11 @@ export const CinemaVaultView: React.FC<CinemaVaultViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   const [playerProduction, setPlayerProduction] = useState<CreativeProduction | null>(null);
+  const [editorProductionId, setEditorProductionId] = useState<string | null>(null);
   const [contractTarget, setContractTarget] = useState<CreativeProduction | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<CreativeProduction | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [seedingFeatured, setSeedingFeatured] = useState(false);
 
   const activeList = scope === 'personal' ? userProductions : publicCatalog;
 
@@ -96,6 +114,39 @@ export const CinemaVaultView: React.FC<CinemaVaultViewProps> = ({
       playerProduction
     );
   }, [playerProduction, userProductions, publicCatalog]);
+
+  const syncedEditorProduction = useMemo(() => {
+    if (!editorProductionId) return null;
+    return (
+      userProductions.find((p) => p.id === editorProductionId) ||
+      publicCatalog.find((p) => p.id === editorProductionId) ||
+      null
+    );
+  }, [editorProductionId, userProductions, publicCatalog]);
+
+  const handleLoadFeaturedToVault = async () => {
+    if (!user) {
+      await onSignIn();
+      return;
+    }
+    setSeedingFeatured(true);
+    try {
+      const existing = userProductions.find(
+        (p) => p.id === 'pelicula_modelo_del_bloque_a_la_voz'
+      );
+      if (existing) {
+        setScope('personal');
+        setEditorProductionId(existing.id);
+        return;
+      }
+      const draft = createSpeakers2020MovieDraft();
+      await onCreateProduction(draft);
+      setScope('personal');
+      setEditorProductionId(draft.id);
+    } finally {
+      setSeedingFeatured(false);
+    }
+  };
 
   const handleToggleCatalog = async (item: CreativeProduction) => {
     setBusyId(item.id);
@@ -131,14 +182,30 @@ export const CinemaVaultView: React.FC<CinemaVaultViewProps> = ({
             </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenCreativeStudio}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <PlusCircle className="w-4 h-4" />
-            <span>Crear Nueva Producción</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={seedingFeatured}
+              onClick={handleLoadFeaturedToVault}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {seedingFeatured ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>Guardar Película Modelo (Pg 169-171)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenCreativeStudio}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>Crear Nueva Producción</span>
+            </button>
+          </div>
         </div>
 
         {/* Scope Segmented Switch + Search + Format Filter */}
@@ -320,6 +387,17 @@ export const CinemaVaultView: React.FC<CinemaVaultViewProps> = ({
                     <span>Ver Online 5K</span>
                   </button>
 
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => setEditorProductionId(item.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Editar Escenas</span>
+                    </button>
+                  )}
+
                   {isOwner && !item.contractSigned && (
                     <button
                       type="button"
@@ -405,6 +483,17 @@ export const CinemaVaultView: React.FC<CinemaVaultViewProps> = ({
             onUnlockPayment(paymentTarget, tier, amountUsd, methodLabel)
           }
           onClose={() => setPaymentTarget(null)}
+        />
+      )}
+
+      {syncedEditorProduction && (
+        <ProductionFullEditor
+          production={syncedEditorProduction}
+          isOwner={Boolean(user && syncedEditorProduction.ownerId === user.uid)}
+          onSave={onUpdateProduction}
+          onDelete={onDeleteProduction}
+          onOpenPlayer={(preview) => setPlayerProduction(preview)}
+          onClose={() => setEditorProductionId(null)}
         />
       )}
     </div>

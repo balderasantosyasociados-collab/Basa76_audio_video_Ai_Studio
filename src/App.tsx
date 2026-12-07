@@ -45,6 +45,7 @@ import {
 import {
   createUserProduction,
   deleteUserProduction,
+  ProductionUpdateFields,
   signProductionContract,
   subscribePublicCatalog,
   subscribeUserProductions,
@@ -261,21 +262,7 @@ export default function App() {
   );
 
   const handleUpdateProductionMetadata = useCallback(
-    async (
-      production: CreativeProduction,
-      updates: {
-        title: string;
-        genre: string;
-        logline: string;
-        synopsis: string;
-        lyrics: string;
-        studioStyle: string;
-        targetPlatform: string;
-        resolution: CreativeProduction['resolution'];
-        bpm: number;
-        drumStyle: DrumStyle;
-      }
-    ) => {
+    async (production: CreativeProduction, updates: ProductionUpdateFields) => {
       if (!user) return;
       await updateUserProductionMetadata(user.uid, production, updates);
     },
@@ -1160,6 +1147,8 @@ export default function App() {
                   userProductions={userProductions}
                   onSignIn={handleSignIn}
                   onCreateProduction={handleCreateProduction}
+                  onUpdateProduction={handleUpdateProductionMetadata}
+                  onDeleteProduction={handleDeleteProduction}
                   onSignContract={handleSignContract}
                   onUnlockPayment={handleUnlockPayment}
                   onTogglePublic={handleTogglePublicCatalog}
@@ -1174,6 +1163,8 @@ export default function App() {
                   publicCatalog={publicCatalog}
                   onSignIn={handleSignIn}
                   onOpenCreativeStudio={() => setActiveView('creative-studio')}
+                  onCreateProduction={handleCreateProduction}
+                  onUpdateProduction={handleUpdateProductionMetadata}
                   onSignContract={handleSignContract}
                   onUnlockPayment={handleUnlockPayment}
                   onTogglePublic={handleTogglePublicCatalog}
