@@ -7,7 +7,8 @@ export type NavSection =
   | 'library'
   | 'playlists'
   | 'streams'
-  | 'equalizer';
+  | 'equalizer'
+  | 'self-heal';
 
 export interface Track {
   id: string;
@@ -290,5 +291,97 @@ export interface MonetizationCampaign {
   automationChecklist: string[];
   createdAtMs: number;
 }
+
+export type CreationEngineMode =
+  | 'audio'
+  | 'music'
+  | 'song'
+  | 'prompt'
+  | 'series'
+  | 'video'
+  | 'movie';
+
+export interface PromptPackResult {
+  title: string;
+  idea: string;
+  genre: string;
+  sunoMurekaPrompt: string;
+  audioPodcastPrompt: string;
+  songLyricsHook: string;
+  video5kPrompt: string;
+  coverArtPrompt: string;
+  seriesMovieLogline: string;
+  viralTags: string[];
+  createdAtMs: number;
+}
+
+export interface AudioProductionResult {
+  id: string;
+  title: string;
+  genre: string;
+  summary: string;
+  spokenScript: string;
+  voiceName: string;
+  audioBlob: Blob;
+  audioUrl: string;
+  durationSec: number;
+  createdAtMs: number;
+}
+
+export type SelfHealSeverity = 'ok' | 'warning' | 'critical';
+
+export interface WatchdogFileCheck {
+  path: string;
+  status: 'ok' | 'warning' | 'error';
+  sizeBytes: number;
+  detail: string;
+}
+
+export interface ServerWatchdogReport {
+  ok: boolean;
+  uptimeSec: number;
+  memoryMb: number;
+  distReady: boolean;
+  geminiAvailable: boolean;
+  filesChecked: number;
+  healthyCount: number;
+  issuesFound: number;
+  autoRepairedCount: number;
+  checks: WatchdogFileCheck[];
+  timestamp: number;
+}
+
+export interface SystemSubsystemCheck {
+  id: string;
+  name: string;
+  status: SelfHealSeverity;
+  summary: string;
+  details: string;
+  repairedAutomatically: boolean;
+}
+
+export interface SelfHealRepairEvent {
+  id: string;
+  timestamp: number;
+  subsystem: string;
+  severity: SelfHealSeverity;
+  issue: string;
+  actionTaken: string;
+  source: 'auto-5s' | 'ai-gemini' | 'manual';
+}
+
+export interface AiSelfHealAnalysis {
+  severity: SelfHealSeverity;
+  rootCause: string;
+  isRepairableFile: boolean;
+  repairedContent: string;
+  repairPlan: string[];
+  systemImprovements: string[];
+  preventiveRule: string;
+  analyzedAtMs: number;
+  modelUsed: string;
+}
+
+
 
 

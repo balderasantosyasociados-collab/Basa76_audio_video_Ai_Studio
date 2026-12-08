@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Clapperboard,
@@ -19,15 +19,29 @@ import {
   Trash2,
   Sparkles,
   Plus,
+  Mic,
+  FileText,
+  Wand2,
+  Download,
+  Radio,
+  Copy,
+  Check,
+  BookmarkPlus,
 } from 'lucide-react';
 import {
+  AiGeneratedSong,
+  AiSongBlueprint,
+  AudioProductionResult,
+  CreationEngineMode,
   CreativeProduction,
   DrumStyle,
   LicenseTier,
   ProductionFormat,
+  PromptPackResult,
   SourceBasis,
   VideoResolution,
 } from '../types/radio';
+import { renderAiSongToWav } from '../utils/aiMusicRenderer';
 import { ProductionUpdateFields } from '../utils/firestoreProductions';
 import {
   createSpeakers2020GuestPreview,
@@ -42,6 +56,7 @@ interface CreativeStudioViewProps {
   user: User | null;
   authLoading: boolean;
   userProductions: CreativeProduction[];
+  initialMode?: CreationEngineMode;
   onSignIn: () => Promise<void>;
   onCreateProduction: (
     draft: Omit<
@@ -74,19 +89,35 @@ interface CreativeStudioViewProps {
     paymentMethodLabel: string
   ) => Promise<void>;
   onTogglePublic: (production: CreativeProduction, makePublic: boolean) => Promise<void>;
+  onSaveAiSong: (song: AiGeneratedSong) => Promise<void>;
+  onPublishToRadio: (song: AiGeneratedSong, playImmediately?: boolean) => Promise<void>;
+  onSaveAudioTrack: (
+    audio: {
+      title: string;
+      artist: string;
+      genre: string;
+      duration: number;
+      lyrics?: string;
+      audioBlob: Blob;
+    },
+    playImmediately?: boolean
+  ) => Promise<void>;
   onOpenCinemaVault: () => void;
 }
 
-const FORMAT_OPTIONS: {
-  id: ProductionFormat;
+const ENGINE_MODES: {
+  id: CreationEngineMode;
   label: string;
-  desc: string;
+  shortDesc: string;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'series', label: 'Serie Streaming', desc: 'Temporada por episodios estilo Netflix', icon: Tv },
-  { id: 'movie', label: 'Película', desc: 'Largometraje con guion, reparto y escenas', icon: Film },
-  { id: 'video', label: 'Video Musical / 5K', desc: 'Videoclip cinematográfico y audio máster', icon: Video },
-  { id: 'music', label: 'Música & Banda Sonora', desc: 'Tema original completo con letra y ritmo', icon: Music },
+  { id: 'audio', label: 'Audio & Voz IA', shortDesc: 'Podcast, spot y locución WAV', icon: Mic },
+  { id: 'music', label: 'Música', shortDesc: 'Instrumental y banda sonora', icon: Music },
+  { id: 'song', label: 'Canciones', shortDesc: 'Letra + Voz IA + mezcla WAV', icon: Sparkles },
+  { id: 'prompt', label: 'Prompts IA', shortDesc: 'Paquete Suno, Veo, Cine 5K', icon: Wand2 },
+  { id: 'series', label: 'Series', shortDesc: 'Temporada estilo Netflix', icon: Tv },
+  { id: 'video', label: 'Videos 5K', shortDesc: 'Videoclip cinematográfico', icon: Video },
+  { id: 'movie', label: 'Películas 5K', shortDesc: 'Largometraje y guion full', icon: Film },
 ];
 
 const SOURCE_OPTIONS: { id: SourceBasis; label: string; hint: string }[] = [
@@ -109,17 +140,88 @@ const TARGET_PLATFORMS = [
   'Spotify, TikTok & Todas las Redes',
 ];
 
-const QUICK_SEEDS = [
-  SPEAKERS_2020_STORY_TEXT,
-  'Relámpago',
-  'La ciudad sumergida bajo el Caribe guarda el último acorde perdido.',
-  'Historia real de los pioneros que transmitieron radio desde la cima de los Andes.',
+const AUDIO_TYPES = [
+  'Podcast / Cápsula Radial',
+  'Spot Comercial de Radio',
+  'Audiolibro / Narración Épica',
+  'Presentación de Estreno En Vivo',
 ];
+
+const MUSIC_GENRES = [
+  'Automático (Según tu idea)',
+  'Reggaetón Melódico',
+  'Salsa Brava',
+  'Bachata Urbana',
+  'Merengue Típico',
+  'Pop Urbano / Global',
+  'Afrobeats',
+  'Synthwave Nocturno',
+  'Orquestal Cinematográfico',
+  'Lo-Fi Chill',
+  'Rock / Alternativo',
+  'Gospel Contemporáneo',
+  'Corrido / Regional',
+];
+
+const VOICE_OPTIONS = [
+  { id: 'Kore', label: 'Kore · Femenina Clara' },
+  { id: 'Puck', label: 'Puck · Juvenil Dinámica' },
+  { id: 'Charon', label: 'Charon · Narrador Profundo' },
+  { id: 'Fenrir', label: 'Fenrir · Urbana Grave' },
+  { id: 'Zephyr', label: 'Zephyr · Melódica Suave' },
+];
+
+const QUICK_SEEDS: { label: string; mode: CreationEngineMode; text: string }[] = [
+  {
+    label: 'Historia Speakers 2020 (Pg 169-171)',
+    mode: 'movie',
+    text: SPEAKERS_2020_STORY_TEXT,
+  },
+  {
+    label: 'Canción: Amanecer Caribeño',
+    mode: 'song',
+    text: 'Una canción alegre sobre cruzar el océano cumpliendo los sueños desde cero.',
+  },
+  {
+    label: 'Audio Podcast: El Poder de Tu Voz',
+    mode: 'audio',
+    text: 'Cápsula inspiradora de radio sobre transformar las pruebas difíciles en propósito.',
+  },
+  {
+    label: 'Prompts Multi-IA: Ciudad Sumergida',
+    mode: 'prompt',
+    text: 'La ciudad sumergida bajo el Caribe guarda el último acorde perdido.',
+  },
+];
+
+function base64ToWavBlob(base64: string): Blob {
+  const binary = window.atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'audio/wav' });
+}
+
+function downloadBlobFile(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+type ResultStageKind = 'cinema' | 'song' | 'audio' | 'prompt';
 
 export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   user,
   authLoading,
   userProductions,
+  initialMode,
   onSignIn,
   onCreateProduction,
   onUpdateProduction,
@@ -127,29 +229,65 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   onSignContract,
   onUnlockPayment,
   onTogglePublic,
+  onSaveAiSong,
+  onPublishToRadio,
+  onSaveAudioTrack,
   onOpenCinemaVault,
 }) => {
-  const [promptInput, setPromptInput] = useState(SPEAKERS_2020_STORY_TEXT);
-  const [format, setFormat] = useState<ProductionFormat>('movie');
-  const [sourceBasis, setSourceBasis] = useState<SourceBasis>('real_history');
+  const [mode, setMode] = useState<CreationEngineMode>(initialMode || 'song');
+  const [promptInput, setPromptInput] = useState('');
+  const [sourceBasis, setSourceBasis] = useState<SourceBasis>('original');
   const [studioStyle, setStudioStyle] = useState(STUDIO_STYLES[1]);
   const [targetPlatform, setTargetPlatform] = useState(TARGET_PLATFORMS[0]);
   const [resolution, setResolution] = useState<VideoResolution>('5K');
   const [language, setLanguage] = useState('Español');
 
+  // Audio / Music / Song specific controls
+  const [audioType, setAudioType] = useState(AUDIO_TYPES[0]);
+  const [musicGenre, setMusicGenre] = useState(MUSIC_GENRES[0]);
+  const [selectedVoice, setSelectedVoice] = useState('Kore');
+  const [autoPublishToRadio, setAutoPublishToRadio] = useState(true);
+
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generationStatus, setGenerationStatus] = useState('');
   const [seedingFeatured, setSeedingFeatured] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [localPreview, setLocalPreview] = useState<CreativeProduction | null>(() =>
-    createSpeakers2020GuestPreview()
-  );
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  // Results for each category
+  const [resultStage, setResultStage] = useState<ResultStageKind>('cinema');
+  const [localPreview, setLocalPreview] = useState<CreativeProduction | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [latestSongResult, setLatestSongResult] = useState<{
+    song: AiGeneratedSong;
+    audioUrl: string;
+  } | null>(null);
+  const [latestAudioResult, setLatestAudioResult] = useState<AudioProductionResult | null>(null);
+  const [latestPromptPack, setLatestPromptPack] = useState<PromptPackResult | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [savingToFirestore, setSavingToFirestore] = useState(false);
 
   const [playerProduction, setPlayerProduction] = useState<CreativeProduction | null>(null);
   const [editorProductionId, setEditorProductionId] = useState<string | null>(null);
   const [contractTarget, setContractTarget] = useState<CreativeProduction | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<CreativeProduction | null>(null);
   const [publishingId, setPublishingId] = useState<string | null>(null);
+
+  const songUrlRef = useRef<string | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (initialMode) {
+      setMode(initialMode);
+    }
+  }, [initialMode]);
+
+  useEffect(() => {
+    return () => {
+      if (songUrlRef.current) URL.revokeObjectURL(songUrlRef.current);
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    };
+  }, []);
 
   const activeProduction = useMemo(() => {
     if (activeId) {
@@ -170,23 +308,209 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     );
   }, [playerProduction, userProductions, localPreview]);
 
+  const syncedEditorProduction = useMemo(() => {
+    if (!editorProductionId) return null;
+    return (
+      userProductions.find((p) => p.id === editorProductionId) ||
+      (localPreview?.id === editorProductionId ? localPreview : null)
+    );
+  }, [editorProductionId, userProductions, localPreview]);
+
+  const handleCopyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      setErrorMessage('No se pudo copiar al portapapeles.');
+    }
+  };
+
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!promptInput.trim()) {
-      setErrorMessage('Escribe al menos una palabra, oración o tema completo.');
+    const cleaned = promptInput.trim();
+    if (!cleaned) {
+      setErrorMessage('Escribe una palabra, una oración o un tema completo para producir.');
       return;
     }
 
     setIsGenerating(true);
     setErrorMessage(null);
+    setActionNotice(null);
 
     try {
+      // 1. AUDIO & VOZ IA / PODCAST
+      if (mode === 'audio') {
+        setGenerationStatus('Generando guion y locución WAV con IA...');
+        const resp = await fetch('/api/ai/create-audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            topic: cleaned,
+            audioType,
+            language,
+            voiceName: selectedVoice,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data?.error || 'No se pudo producir el audio con IA.');
+        }
+
+        const wavBlob = base64ToWavBlob(data.audioBase64);
+        if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+        const audioUrl = URL.createObjectURL(wavBlob);
+        audioUrlRef.current = audioUrl;
+
+        const approxDuration = Math.max(
+          8,
+          Math.round((data.spokenScript?.split(/\s+/).length || 80) / 2.3)
+        );
+        const result: AudioProductionResult = {
+          id: `aud_${Date.now()}`,
+          title: String(data.title || 'Audio BASA Studio'),
+          genre: String(data.genre || audioType),
+          summary: String(data.summary || ''),
+          spokenScript: String(data.spokenScript || ''),
+          voiceName: String(data.voiceName || selectedVoice),
+          audioBlob: wavBlob,
+          audioUrl,
+          durationSec: approxDuration,
+          createdAtMs: Date.now(),
+        };
+        setLatestAudioResult(result);
+        setResultStage('audio');
+
+        if (autoPublishToRadio) {
+          setGenerationStatus('Enviando audio a la Emisora Banda A...');
+          await onSaveAudioTrack(
+            {
+              title: result.title,
+              artist: `BASA Voz IA (${result.voiceName})`,
+              genre: result.genre,
+              duration: approxDuration,
+              lyrics: result.spokenScript,
+              audioBlob: wavBlob,
+            },
+            true
+          );
+          setActionNotice(`Audio "${result.title}" publicado y sonando en Emisora Banda A.`);
+        }
+        return;
+      }
+
+      // 2. MÚSICA INSTRUMENTAL o CANCIÓN COMPLETA (LETRA + VOZ IA + WAV)
+      if (mode === 'music' || mode === 'song') {
+        const isSong = mode === 'song';
+        setGenerationStatus('1/3 · Componiendo armonía, ritmo y letra con Gemini AI...');
+        const composeResp = await fetch('/api/ai/compose', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: cleaned,
+            genre: musicGenre === MUSIC_GENRES[0] ? '' : musicGenre,
+            language,
+            trendContext: isSong
+              ? 'Canción completa con estribillo vocal protagonista'
+              : 'Música instrumental y banda sonora cinematográfica',
+          }),
+        });
+        const blueprint = (await composeResp.json()) as AiSongBlueprint & { error?: string };
+        if (!composeResp.ok) {
+          throw new Error(blueprint.error || 'Fallo al componer la obra musical.');
+        }
+
+        let vocalBase64: string | undefined;
+        if (isSong && blueprint.vocalHookText) {
+          setGenerationStatus('2/3 · Grabando voz principal IA...');
+          try {
+            const vocalResp = await fetch('/api/ai/vocal', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                text: blueprint.vocalHookText,
+                style: blueprint.vocalStyle || `Expressive ${blueprint.genre} vocalist`,
+                voiceName: selectedVoice,
+              }),
+            });
+            if (vocalResp.ok) {
+              const vData = await vocalResp.json();
+              vocalBase64 = vData.audioBase64;
+            }
+          } catch {
+            // Continue smoothly with instrumental master if TTS is busy
+          }
+        }
+
+        setGenerationStatus('3/3 · Masterizando audio estéreo WAV 44.1 kHz...');
+        const { blob, duration } = await renderAiSongToWav(blueprint, vocalBase64);
+        if (songUrlRef.current) URL.revokeObjectURL(songUrlRef.current);
+        const audioUrl = URL.createObjectURL(blob);
+        songUrlRef.current = audioUrl;
+
+        const song: AiGeneratedSong = {
+          ...blueprint,
+          id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          promptUsed: cleaned,
+          engineLabel: isSong
+            ? vocalBase64
+              ? 'Canción Full · Gemini + Voz IA + WAV'
+              : 'Canción Full · Gemini + WAV'
+            : 'Música Instrumental · Gemini + WAV',
+          hasVocal: Boolean(vocalBase64),
+          duration,
+          fileSize: blob.size,
+          coverUrl: '/src/assets/images/basa_vinyl_night_1795431408333.jpg',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          audioBlob: blob,
+        };
+
+        await onSaveAiSong(song);
+        setLatestSongResult({ song, audioUrl });
+        setResultStage('song');
+
+        if (autoPublishToRadio) {
+          setGenerationStatus('Publicando tema en Radio Banda A...');
+          await onPublishToRadio(song, true);
+          setActionNotice(`"${song.title}" guardada y emitida en vivo en Radio Banda A.`);
+        }
+        return;
+      }
+
+      // 3. PROMPTS MAESTROS MULTI-IA
+      if (mode === 'prompt') {
+        setGenerationStatus('Diseñando paquete de Prompts Maestros multi-motor...');
+        const resp = await fetch('/api/ai/generate-prompts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            idea: cleaned,
+            genre: musicGenre === MUSIC_GENRES[0] ? studioStyle : musicGenre,
+            language,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data?.error || 'No se pudo generar el paquete de prompts.');
+        }
+
+        setLatestPromptPack(data as PromptPackResult);
+        setResultStage('prompt');
+        return;
+      }
+
+      // 4. SERIES, VIDEOS 5K, PELÍCULAS 5K
+      setGenerationStatus('Escribiendo guion, reparto, escenas 5K y banda sonora...');
+      const prodFormat: ProductionFormat =
+        mode === 'series' ? 'series' : mode === 'video' ? 'video' : 'movie';
+
       const resp = await fetch('/api/ai/create-production', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          promptInput: promptInput.trim(),
-          format,
+          promptInput: cleaned,
+          format: prodFormat,
           sourceBasis,
           studioStyle,
           targetPlatform,
@@ -197,7 +521,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
 
       const data = await resp.json();
       if (!resp.ok) {
-        throw new Error(data?.error || 'No se pudo generar la producción creativa.');
+        throw new Error(data?.error || 'No se pudo generar la producción audiovisual.');
       }
 
       const generatedId = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -213,12 +537,12 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         | 'updatedAtMs'
       > = {
         id: generatedId,
-        format,
+        format: prodFormat,
         sourceBasis,
         studioStyle,
         targetPlatform,
         resolution,
-        promptInput: promptInput.trim(),
+        promptInput: cleaned,
         title: String(data.title || 'Producción Original BASA'),
         genre: String(data.genre || 'Cine & Música'),
         rating: String(data.rating || '+13'),
@@ -228,8 +552,12 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         soundtrackPrompt: String(data.soundtrackPrompt || ''),
         bpm: Number(data.bpm || 108),
         drumStyle: (data.drumStyle as DrumStyle) || 'pop',
-        chordProgression: Array.isArray(data.chordProgression) ? data.chordProgression : [[57, 60, 64, 67]],
-        bassNotes: Array.isArray(data.bassNotes) ? data.bassNotes : [45, 45, 41, 41, 43, 43, 40, 40],
+        chordProgression: Array.isArray(data.chordProgression)
+          ? data.chordProgression
+          : [[57, 60, 64, 67]],
+        bassNotes: Array.isArray(data.bassNotes)
+          ? data.bassNotes
+          : [45, 45, 41, 41, 43, 43, 40, 40],
         melodyNotes: Array.isArray(data.melodyNotes)
           ? data.melodyNotes
           : [69, 72, 76, 74, 72, 69, 67, 69, 72, 76, 79, 76, 74, 72, 71, 69],
@@ -255,12 +583,147 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         });
         setActiveId(generatedId);
       }
+      setResultStage('cinema');
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'Error generando tu película, serie o música.'
+        err instanceof Error ? err.message : 'Error produciendo tu obra con IA.'
       );
     } finally {
       setIsGenerating(false);
+      setGenerationStatus('');
+    }
+  };
+
+  const handleSaveSongOrAudioToFirestore = async (
+    kind: 'song' | 'audio' | 'prompt'
+  ) => {
+    if (!user) {
+      await onSignIn();
+      return;
+    }
+    setSavingToFirestore(true);
+    setErrorMessage(null);
+    try {
+      const id = `prod_${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      if (kind === 'song' && latestSongResult) {
+        const s = latestSongResult.song;
+        await onCreateProduction({
+          id,
+          format: 'music',
+          sourceBasis: 'original',
+          studioStyle: s.engineLabel,
+          targetPlatform: 'Spotify, YouTube & Radio BASA',
+          resolution: '5K',
+          promptInput: s.promptUsed,
+          title: s.title,
+          genre: s.genre,
+          rating: 'ATP',
+          logline: `${s.mood} · ${s.bpm} BPM · ${s.musicalKey}`,
+          synopsis: s.youtubeDescription || s.socialCaption,
+          lyrics: s.lyrics,
+          soundtrackPrompt: s.sunoPrompt,
+          bpm: s.bpm,
+          drumStyle: s.drumStyle,
+          chordProgression: s.chordProgression,
+          bassNotes: s.bassNotes,
+          melodyNotes: s.melodyNotes,
+          characters: [{ name: s.artist, role: 'Intérprete', description: s.vocalStyle }],
+          scenes: [
+            {
+              index: 1,
+              title: 'Master Musical Estéreo',
+              durationLabel: `${Math.round(s.duration)}s`,
+              visualDescription: s.socialCaption || s.sunoPrompt,
+              cameraAndLighting: 'Visualizador de estudio 5K',
+              dialogue: s.vocalHookText || s.lyrics.slice(0, 180),
+              accentColor: '#e11d48',
+            },
+          ],
+        });
+        setActiveId(id);
+        setResultStage('cinema');
+        setActionNotice(`"${s.title}" guardado en tu histórico privado Firestore.`);
+      } else if (kind === 'audio' && latestAudioResult) {
+        const a = latestAudioResult;
+        await onCreateProduction({
+          id,
+          format: 'music',
+          sourceBasis: 'original',
+          studioStyle: `Audio & Voz IA (${a.voiceName})`,
+          targetPlatform: 'Podcast, Radio & Streaming',
+          resolution: '5K',
+          promptInput: promptInput.trim() || a.title,
+          title: a.title,
+          genre: a.genre,
+          rating: 'ATP',
+          logline: a.summary || 'Producción de Audio y Locución IA',
+          synopsis: a.summary,
+          lyrics: a.spokenScript,
+          soundtrackPrompt: `Locución ${a.voiceName} · ${a.genre}`,
+          bpm: 96,
+          drumStyle: 'lofi',
+          chordProgression: [[57, 60, 64, 67]],
+          bassNotes: [45, 45, 41, 41, 43, 43, 40, 40],
+          melodyNotes: [69, 72, 76, 74, 72, 69, 67, 69],
+          characters: [{ name: a.voiceName, role: 'Locutor IA', description: a.genre }],
+          scenes: [
+            {
+              index: 1,
+              title: 'Guion Locutado WAV',
+              durationLabel: `${a.durationSec}s`,
+              visualDescription: a.summary,
+              cameraAndLighting: 'Cabina de Radio Digital',
+              dialogue: a.spokenScript,
+              accentColor: '#f59e0b',
+            },
+          ],
+        });
+        setActiveId(id);
+        setResultStage('cinema');
+        setActionNotice(`Audio "${a.title}" guardado en tu histórico privado Firestore.`);
+      } else if (kind === 'prompt' && latestPromptPack) {
+        const p = latestPromptPack;
+        await onCreateProduction({
+          id,
+          format: 'music',
+          sourceBasis: 'original',
+          studioStyle: 'Paquete Prompts Maestros Multi-IA',
+          targetPlatform: 'Suno, Mureka, Veo 5K & Netflix',
+          resolution: '5K',
+          promptInput: p.idea,
+          title: `Prompts: ${p.title}`,
+          genre: p.genre,
+          rating: 'ATP',
+          logline: p.seriesMovieLogline,
+          synopsis: `Video 5K: ${p.video5kPrompt}\n\nPortada: ${p.coverArtPrompt}`,
+          lyrics: p.songLyricsHook,
+          soundtrackPrompt: p.sunoMurekaPrompt,
+          bpm: 112,
+          drumStyle: 'pop',
+          chordProgression: [[57, 60, 64, 67]],
+          bassNotes: [45, 45, 41, 41, 43, 43, 40, 40],
+          melodyNotes: [69, 72, 76, 74, 72, 69, 67, 69],
+          characters: [],
+          scenes: [
+            {
+              index: 1,
+              title: 'Prompt Video 5K / Veo / Sora',
+              durationLabel: '5K HD',
+              visualDescription: p.video5kPrompt,
+              cameraAndLighting: p.coverArtPrompt,
+              dialogue: p.audioPodcastPrompt,
+              accentColor: '#38bdf8',
+            },
+          ],
+        });
+        setActiveId(id);
+        setResultStage('cinema');
+        setActionNotice(`Paquete de prompts "${p.title}" guardado en tu histórico.`);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'No se pudo guardar en tu histórico.');
+    } finally {
+      setSavingToFirestore(false);
     }
   };
 
@@ -286,17 +749,12 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     setActiveId(draft.id);
   };
 
-  const syncedEditorProduction = useMemo(() => {
-    if (!editorProductionId) return null;
-    return (
-      userProductions.find((p) => p.id === editorProductionId) ||
-      (localPreview?.id === editorProductionId ? localPreview : null)
-    );
-  }, [editorProductionId, userProductions, localPreview]);
-
   const handleLoadFeaturedMovieModel = async (openEditorImmediately = true) => {
     setErrorMessage(null);
     setSeedingFeatured(true);
+    setMode('movie');
+    setPromptInput(SPEAKERS_2020_STORY_TEXT);
+    setSourceBasis('real_history');
     try {
       if (user) {
         const existing = userProductions.find(
@@ -304,6 +762,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         );
         if (existing) {
           setActiveId(existing.id);
+          setResultStage('cinema');
           if (openEditorImmediately) setEditorProductionId(existing.id);
           return;
         }
@@ -311,11 +770,13 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         await onCreateProduction(draft);
         setLocalPreview(null);
         setActiveId(draft.id);
+        setResultStage('cinema');
         if (openEditorImmediately) setEditorProductionId(draft.id);
       } else {
         const preview = createSpeakers2020GuestPreview();
         setLocalPreview(preview);
         setActiveId(preview.id);
+        setResultStage('cinema');
         if (openEditorImmediately) setEditorProductionId(preview.id);
       }
     } catch (err) {
@@ -379,25 +840,27 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     }
   };
 
+  const activeEngineMeta = ENGINE_MODES.find((e) => e.id === mode)!;
+
   return (
     <div className="space-y-6">
       {/* Studio Account Banner (Segregated Per-User History) */}
       <section className="rounded-xl border border-white/10 bg-[#121722] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <span className="text-amber-300 font-semibold">Espacio Creativo 5K High HD</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span className="text-amber-300 font-semibold">Estudio Integral 7-en-1</span>
             <span aria-hidden="true">·</span>
-            <span>Música, Videos, Series y Películas</span>
+            <span>Audio, Música, Canciones, Prompts, Series, Videos y Películas 5K</span>
           </div>
           <h2 className="font-display text-xl font-bold text-white tracking-tight">
             {user
               ? `Estudio privado de ${user.displayName || user.email}`
-              : 'Crea desde una palabra, oración o tema completo'}
+              : 'Crea Audio, Música, Canciones, Prompts, Series, Videos y Películas'}
           </h2>
           <p className="text-xs text-slate-400">
             {user
-              ? `Tu histórico personal está aislado y guardado en tu cuenta (${userProductions.length} obras registradas).`
-              : 'Regístrate o inicia sesión para guardar tu histórico personal segregado, firmar derechos de autor y publicar en 5K.'}
+              ? `Histórico personal segregado activo (${userProductions.length} obras guardadas en Firestore).`
+              : 'Produce al instante con IA o regístrate para guardar tu histórico personal, firmar derechos y exportar 5K.'}
           </p>
         </div>
 
@@ -411,7 +874,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             {seedingFeatured ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <Sparkles className="w-3.5 h-3.5" />
+              <Film className="w-3.5 h-3.5" />
             )}
             <span>
               {user
@@ -448,7 +911,50 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         </div>
       </section>
 
-      {/* Main Split: Creation Console + Live Production Sheet */}
+      {/* 7-Engine Mode Selector Strip */}
+      <section className="rounded-xl border border-white/10 bg-[#121722] p-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          {ENGINE_MODES.map((item) => {
+            const Icon = item.icon;
+            const active = mode === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setMode(item.id);
+                  setErrorMessage(null);
+                  if (item.id === 'audio' && latestAudioResult) setResultStage('audio');
+                  else if ((item.id === 'music' || item.id === 'song') && latestSongResult)
+                    setResultStage('song');
+                  else if (item.id === 'prompt' && latestPromptPack) setResultStage('prompt');
+                  else if (
+                    (item.id === 'series' || item.id === 'video' || item.id === 'movie') &&
+                    activeProduction
+                  ) {
+                    setResultStage('cinema');
+                  }
+                }}
+                className={`text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-rose-600/20 border-rose-500 text-white'
+                    : 'bg-[#0B0E14] border-white/8 text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold whitespace-nowrap">
+                  <Icon
+                    className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-rose-400' : 'text-amber-300'}`}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5 truncate">{item.shortDesc}</p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Main Split: Creation Console + Live Production Output Stage */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Creation Parameters & Prompt */}
         <form
@@ -458,22 +964,31 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
           <div className="space-y-1">
             <h3 className="text-base font-semibold text-white flex items-center gap-2">
               <Clapperboard className="w-4 h-4 text-rose-400" />
-              <span>Guionista, Director y Productor Autónomo</span>
+              <span>Motor: {activeEngineMeta.label}</span>
             </h3>
             <p className="text-xs text-slate-400">
-              Escribe una sola palabra, una oración o una historia completa para generar obra y banda sonora.
+              {mode === 'audio' &&
+                'Escribe el tema o texto base para producir un guion hablado y audio WAV real listo para radio o podcast.'}
+              {mode === 'music' &&
+                'Describe una emoción, escena o género para componer música instrumental estéreo 44.1 kHz.'}
+              {mode === 'song' &&
+                'Escribe una palabra o historia para generar letra original, voz cantada IA y pista WAV lista para emitir.'}
+              {mode === 'prompt' &&
+                'Convierte cualquier idea en prompts maestros listos para Suno, Mureka, Audio, Video 5K y Cine.'}
+              {(mode === 'series' || mode === 'video' || mode === 'movie') &&
+                'Escribe una palabra, una oración o una historia completa para generar guion, personajes, escenas 5K y banda sonora.'}
             </p>
           </div>
 
           <div className="space-y-2">
             <label className="block text-xs font-medium text-slate-300">
-              Tu palabra, oración o tema
+              Tu palabra, oración, letra o historia completa
             </label>
             <textarea
               rows={4}
               value={promptInput}
               onChange={(e) => setPromptInput(e.target.value)}
-              placeholder="Ej: 'Atlántida', o 'Un detective musical descubre un vinilo prohibido en Nueva York', o historia completa..."
+              placeholder="Ej: 'Relámpago', o 'Canción tropical sobre volver a empezar', o historia completa para película 5K..."
               className="w-full rounded-lg bg-[#0B0E14] border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-rose-500"
             />
             <div className="flex flex-wrap gap-1.5">
@@ -481,132 +996,239 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                 <button
                   key={idx}
                   type="button"
-                  onClick={() => setPromptInput(seed)}
+                  onClick={() => {
+                    setMode(seed.mode);
+                    setPromptInput(seed.text);
+                  }}
                   className="text-[11px] text-slate-400 hover:text-amber-300 bg-[#0B0E14] border border-white/8 px-2.5 py-1 rounded-md text-left truncate max-w-full cursor-pointer"
                 >
-                  {seed}
+                  {seed.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Format Selector */}
-          <div className="space-y-2">
-            <label className="block text-xs font-medium text-slate-300">Formato de Producción</label>
-            <div className="grid grid-cols-2 gap-2">
-              {FORMAT_OPTIONS.map((opt) => {
-                const Icon = opt.icon;
-                const active = format === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setFormat(opt.id)}
-                    className={`text-left p-3 rounded-lg border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-rose-600/15 border-rose-500 text-white'
-                        : 'bg-[#0B0E14] border-white/10 text-slate-300 hover:border-white/25'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 text-xs font-semibold whitespace-nowrap">
-                      <Icon className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                      <span className="truncate">{opt.label}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-1 line-clamp-1">{opt.desc}</p>
-                  </button>
-                );
-              })}
+          {/* Mode-Specific Parameter Controls */}
+          {mode === 'audio' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Formato de Audio</label>
+                <select
+                  value={audioType}
+                  onChange={(e) => setAudioType(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                >
+                  {AUDIO_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Voz Locutor IA</label>
+                <select
+                  value={selectedVoice}
+                  onChange={(e) => setSelectedVoice(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                >
+                  {VOICE_OPTIONS.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Source Basis Selector (Original, Myth, Real History) */}
-          <div className="space-y-2">
-            <label className="block text-xs font-medium text-slate-300">
-              Origen Narrativo (Historia, Mito o Real)
+          {(mode === 'music' || mode === 'song') && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Género Musical</label>
+                  <select
+                    value={musicGenre}
+                    onChange={(e) => setMusicGenre(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                  >
+                    {MUSIC_GENRES.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {mode === 'song' ? (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Voz Cantante IA</label>
+                    <select
+                      value={selectedVoice}
+                      onChange={(e) => setSelectedVoice(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                    >
+                      {VOICE_OPTIONS.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Idioma de Obra</label>
+                    <select
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                    >
+                      <option value="Español">Español</option>
+                      <option value="Inglés">Inglés</option>
+                      <option value="Bilingüe Español / Inglés">Bilingüe ES/EN</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {(mode === 'audio' || mode === 'music' || mode === 'song') && (
+            <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoPublishToRadio}
+                onChange={(e) => setAutoPublishToRadio(e.target.checked)}
+                className="rounded border-white/20 bg-[#0B0E14] accent-rose-600"
+              />
+              <span>Publicar y emitir automáticamente en Radio Banda A al terminar</span>
             </label>
-            <div className="grid grid-cols-1 gap-1.5">
-              {SOURCE_OPTIONS.map((src) => {
-                const active = sourceBasis === src.id;
-                return (
-                  <button
-                    key={src.id}
-                    type="button"
-                    onClick={() => setSourceBasis(src.id)}
-                    className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-amber-500/12 border-amber-400/60 text-white'
-                        : 'bg-[#0B0E14] border-white/10 text-slate-300 hover:border-white/25'
-                    }`}
+          )}
+
+          {mode === 'prompt' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Enfoque / Género</label>
+                <select
+                  value={musicGenre}
+                  onChange={(e) => setMusicGenre(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                >
+                  {MUSIC_GENRES.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Idioma Principal</label>
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                >
+                  <option value="Español">Español</option>
+                  <option value="Inglés">Inglés</option>
+                  <option value="Bilingüe Español / Inglés">Bilingüe ES/EN</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {(mode === 'series' || mode === 'video' || mode === 'movie') && (
+            <>
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-slate-300">
+                  Origen Narrativo (Historia, Mito o Real)
+                </label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {SOURCE_OPTIONS.map((src) => {
+                    const active = sourceBasis === src.id;
+                    return (
+                      <button
+                        key={src.id}
+                        type="button"
+                        onClick={() => setSourceBasis(src.id)}
+                        className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-amber-500/12 border-amber-400/60 text-white'
+                            : 'bg-[#0B0E14] border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <span className="font-medium whitespace-nowrap">{src.label}</span>
+                        <span className="text-[11px] text-slate-400 truncate ml-2">{src.hint}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Sello / Estilo de Estudio</label>
+                  <select
+                    value={studioStyle}
+                    onChange={(e) => setStudioStyle(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
                   >
-                    <span className="font-medium whitespace-nowrap">{src.label}</span>
-                    <span className="text-[11px] text-slate-400 truncate ml-2">{src.hint}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                    {STUDIO_STYLES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-          {/* Studio Style, Target Platform, Resolution, Language */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Sello / Estilo de Estudio</label>
-              <select
-                value={studioStyle}
-                onChange={(e) => setStudioStyle(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-              >
-                {STUDIO_STYLES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Plataforma de Estreno</label>
+                  <select
+                    value={targetPlatform}
+                    onChange={(e) => setTargetPlatform(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                  >
+                    {TARGET_PLATFORMS.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Plataforma de Estreno</label>
-              <select
-                value={targetPlatform}
-                onChange={(e) => setTargetPlatform(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-              >
-                {TARGET_PLATFORMS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Calidad Máster</label>
+                  <select
+                    value={resolution}
+                    onChange={(e) => setResolution(e.target.value as VideoResolution)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                  >
+                    <option value="5K">5K High HD (5120×2880)</option>
+                    <option value="4K">4K Ultra HD (3840×2160)</option>
+                    <option value="1080p">Full HD (1920×1080)</option>
+                  </select>
+                </div>
 
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Calidad Máster</label>
-              <select
-                value={resolution}
-                onChange={(e) => setResolution(e.target.value as VideoResolution)}
-                className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-              >
-                <option value="5K">5K High HD (5120×2880)</option>
-                <option value="4K">4K Ultra HD (3840×2160)</option>
-                <option value="1080p">Full HD (1920×1080)</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Idioma de Obra</label>
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
-              >
-                <option value="Español">Español</option>
-                <option value="Inglés">Inglés</option>
-                <option value="Bilingüe Español / Inglés">Bilingüe ES/EN</option>
-              </select>
-            </div>
-          </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Idioma de Obra</label>
+                  <select
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-xs text-white"
+                  >
+                    <option value="Español">Español</option>
+                    <option value="Inglés">Inglés</option>
+                    <option value="Bilingüe Español / Inglés">Bilingüe ES/EN</option>
+                  </select>
+                </div>
+              </div>
+            </>
+          )}
 
           {errorMessage && (
             <p className="text-xs text-rose-400 leading-relaxed">{errorMessage}</p>
+          )}
+          {actionNotice && (
+            <p className="text-xs text-emerald-400 leading-relaxed">{actionNotice}</p>
           )}
 
           <button
@@ -617,36 +1239,354 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             {isGenerating ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Produciendo Historia, Guion y Banda Sonora...</span>
+                <span>{generationStatus || 'Produciendo con IA...'}</span>
               </>
             ) : (
               <>
-                <Clapperboard className="w-4 h-4" />
-                <span>Crear Obra Completa Online</span>
+                <Sparkles className="w-4 h-4" />
+                <span>
+                  {mode === 'audio' && 'Producir Audio & Voz WAV Online'}
+                  {mode === 'music' && 'Componer Música Instrumental WAV'}
+                  {mode === 'song' && 'Crear Canción Completa (Letra + Voz + WAV)'}
+                  {mode === 'prompt' && 'Generar Paquete de Prompts Maestros'}
+                  {mode === 'series' && 'Crear Serie Completa 5K Online'}
+                  {mode === 'video' && 'Crear Video Musical / 5K Online'}
+                  {mode === 'movie' && 'Crear Película Completa 5K Online'}
+                </span>
               </>
             )}
           </button>
         </form>
 
-        {/* Right: Active Production Result, Contract & Payment Gate */}
+        {/* Right: Active Result Stage + User History */}
         <div className="lg:col-span-7 space-y-5">
-          {!activeProduction ? (
-            <div className="rounded-xl border border-white/10 bg-[#121722] p-8 text-center space-y-3">
-              <Film className="w-10 h-10 text-slate-500 mx-auto" />
-              <h3 className="text-base font-semibold text-white">
-                Tu estudio de cine, series y música está listo
-              </h3>
-              <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-                Escribe una palabra, una oración o un argumento a la izquierda para generar el guion,
-                personajes, escenas/episodios y música original lista para proyectar en 5K High HD.
-              </p>
+          {/* Result Stage: AUDIO & VOZ */}
+          {resultStage === 'audio' && latestAudioResult && (
+            <div className="rounded-xl border border-white/10 bg-[#121722] p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/8 pb-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 text-xs text-amber-300 font-semibold">
+                    <Mic className="w-3.5 h-3.5" />
+                    <span>Audio &amp; Voz IA · {latestAudioResult.genre}</span>
+                    <span className="text-slate-500">· Voz {latestAudioResult.voiceName}</span>
+                  </div>
+                  <h3 className="font-display text-2xl font-bold text-white">
+                    {latestAudioResult.title}
+                  </h3>
+                  {latestAudioResult.summary && (
+                    <p className="text-xs text-slate-300">{latestAudioResult.summary}</p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSaveAudioTrack(
+                        {
+                          title: latestAudioResult.title,
+                          artist: `BASA Voz IA (${latestAudioResult.voiceName})`,
+                          genre: latestAudioResult.genre,
+                          duration: latestAudioResult.durationSec,
+                          lyrics: latestAudioResult.spokenScript,
+                          audioBlob: latestAudioResult.audioBlob,
+                        },
+                        true
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>Emitir en Radio Banda A</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadBlobFile(
+                        latestAudioResult.audioBlob,
+                        `${latestAudioResult.title.replace(/\s+/g, '_')}.wav`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Descargar WAV</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingToFirestore}
+                    onClick={() => handleSaveSongOrAudioToFirestore('audio')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>{user ? 'Guardar en Histórico' : 'Entrar y Guardar'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <audio controls src={latestAudioResult.audioUrl} className="w-full" />
+
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-semibold text-slate-300">Guion Locutado</h4>
+                <p className="text-xs text-slate-300 leading-relaxed bg-[#0B0E14] border border-white/8 rounded-lg p-3.5 whitespace-pre-line">
+                  {latestAudioResult.spokenScript}
+                </p>
+              </div>
             </div>
-          ) : (
+          )}
+
+          {/* Result Stage: MÚSICA / CANCIÓN */}
+          {resultStage === 'song' && latestSongResult && (
+            <div className="rounded-xl border border-white/10 bg-[#121722] p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/8 pb-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-amber-300 font-semibold">
+                    <Music className="w-3.5 h-3.5" />
+                    <span>{latestSongResult.song.engineLabel}</span>
+                    <span className="text-slate-500">·</span>
+                    <span className="font-mono tabular-nums text-slate-300">
+                      {latestSongResult.song.bpm} BPM · {latestSongResult.song.musicalKey}
+                    </span>
+                  </div>
+                  <h3 className="font-display text-2xl font-bold text-white">
+                    {latestSongResult.song.title}
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    {latestSongResult.song.artist} · {latestSongResult.song.genre} ·{' '}
+                    {latestSongResult.song.mood}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onPublishToRadio(latestSongResult.song, true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>Emitir en Radio Banda A</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadBlobFile(
+                        latestSongResult.song.audioBlob,
+                        `${latestSongResult.song.title.replace(/\s+/g, '_')}.wav`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Descargar WAV</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingToFirestore}
+                    onClick={() => handleSaveSongOrAudioToFirestore('song')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>{user ? 'Guardar en Histórico' : 'Entrar y Guardar'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <audio controls src={latestSongResult.audioUrl} className="w-full" />
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-semibold text-rose-300">Letra Completa</h4>
+                  <pre className="text-xs text-slate-300 whitespace-pre-wrap font-sans leading-relaxed max-h-56 overflow-y-auto bg-[#0B0E14] border border-white/8 rounded-lg p-3">
+                    {latestSongResult.song.lyrics}
+                  </pre>
+                </div>
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold text-amber-300">
+                        Prompt Suno / Mureka
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText('suno', latestSongResult.song.sunoPrompt)
+                        }
+                        className="text-[11px] text-slate-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedKey === 'suno' ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>Copiar</span>
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-300 bg-[#0B0E14] border border-white/8 rounded-lg p-3 leading-relaxed">
+                      {latestSongResult.song.sunoPrompt}
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-xs font-semibold text-slate-300">Título Viral YouTube</h4>
+                    <p className="text-xs text-slate-400 bg-[#0B0E14] border border-white/8 rounded-lg p-3">
+                      {latestSongResult.song.youtubeTitle}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Result Stage: PROMPTS MAESTROS */}
+          {resultStage === 'prompt' && latestPromptPack && (
+            <div className="rounded-xl border border-white/10 bg-[#121722] p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/8 pb-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 text-xs text-amber-300 font-semibold">
+                    <Wand2 className="w-3.5 h-3.5" />
+                    <span>Paquete de Prompts Maestros Multi-IA · {latestPromptPack.genre}</span>
+                  </div>
+                  <h3 className="font-display text-2xl font-bold text-white">
+                    {latestPromptPack.title}
+                  </h3>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPromptInput(latestPromptPack.sunoMurekaPrompt);
+                      setMode('song');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <Music className="w-3.5 h-3.5" />
+                    <span>Producir Canción</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPromptInput(latestPromptPack.seriesMovieLogline);
+                      setMode('movie');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/8 hover:bg-white/12 border border-white/10 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <Film className="w-3.5 h-3.5" />
+                    <span>Llevar a Película 5K</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingToFirestore}
+                    onClick={() => handleSaveSongOrAudioToFirestore('prompt')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>{user ? 'Guardar Pack' : 'Entrar y Guardar'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {[
+                  {
+                    key: 'p_suno',
+                    label: 'Prompt Música (Suno / Mureka / Gemini)',
+                    value: latestPromptPack.sunoMurekaPrompt,
+                  },
+                  {
+                    key: 'p_video',
+                    label: 'Prompt Video 5K (Veo / Sora / Runway)',
+                    value: latestPromptPack.video5kPrompt,
+                  },
+                  {
+                    key: 'p_audio',
+                    label: 'Prompt Audio / Locución / Podcast',
+                    value: latestPromptPack.audioPodcastPrompt,
+                  },
+                  {
+                    key: 'p_cover',
+                    label: 'Prompt Portada / Póster 5K',
+                    value: latestPromptPack.coverArtPrompt,
+                  },
+                  {
+                    key: 'p_hook',
+                    label: 'Estribillo Listo para Cantar',
+                    value: latestPromptPack.songLyricsHook,
+                  },
+                  {
+                    key: 'p_cine',
+                    label: 'Logline Serie / Película Netflix',
+                    value: latestPromptPack.seriesMovieLogline,
+                  },
+                ].map((card) => (
+                  <div
+                    key={card.key}
+                    className="rounded-lg bg-[#0B0E14] border border-white/8 p-3.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-amber-300">{card.label}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(card.key, card.value)}
+                        className="text-[11px] text-slate-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedKey === card.key ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>Copiar</span>
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
+                      {card.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {latestPromptPack.viralTags?.length > 0 && (
+                <div className="text-xs text-slate-400 pt-1">
+                  <span className="font-semibold text-slate-300">Etiquetas SEO: </span>
+                  {latestPromptPack.viralTags.join(' · ')}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Result Stage: CINE / SERIES / VIDEO 5K (or Empty State when no production selected yet) */}
+          {resultStage === 'cinema' && !activeProduction && (
+            <div className="rounded-xl border border-white/10 bg-[#121722] p-8 text-center space-y-4">
+              <Sparkles className="w-10 h-10 text-amber-300 mx-auto" />
+              <div className="space-y-1.5">
+                <h3 className="text-base font-semibold text-white">
+                  Estudio Integral en Producción Listo (7 Motores Activos)
+                </h3>
+                <p className="text-xs text-slate-400 max-w-lg mx-auto leading-relaxed">
+                  Selecciona arriba entre Audio &amp; Voz, Música, Canciones, Prompts, Series, Videos 5K
+                  o Películas 5K, escribe tu idea a la izquierda y produce al instante en vivo.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleLoadFeaturedMovieModel(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Abrir Película Modelo (Pg 169-171)</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {resultStage === 'cinema' && activeProduction && (
             <div className="rounded-xl border border-white/10 bg-[#121722] p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/8 pb-4">
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                    <span className="text-amber-300 font-semibold">{activeProduction.studioStyle}</span>
+                    <span className="text-amber-300 font-semibold">
+                      {activeProduction.studioStyle}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span>{activeProduction.format.toUpperCase()}</span>
                     <span aria-hidden="true">·</span>
@@ -667,7 +1607,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                    <span>Editar Escenas &amp; Película</span>
+                    <span>Editar Escenas &amp; Obra</span>
                   </button>
 
                   <button
@@ -787,7 +1727,9 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                   <h4 className="text-xs font-semibold text-rose-300">
                     Tema Musical Original ({activeProduction.genre})
                   </h4>
-                  <p className="text-xs text-slate-400 italic">{activeProduction.soundtrackPrompt}</p>
+                  <p className="text-xs text-slate-400 italic">
+                    {activeProduction.soundtrackPrompt}
+                  </p>
                   <pre className="text-xs text-slate-300 whitespace-pre-wrap font-sans leading-relaxed max-h-48 overflow-y-auto bg-[#0B0E14] rounded-lg p-3 border border-white/8">
                     {activeProduction.lyrics}
                   </pre>
@@ -862,8 +1804,9 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
           {user && userProductions.length > 0 && (
             <div className="rounded-xl border border-white/10 bg-[#121722] p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h4 className="text-sm font-semibold text-white">
-                  Tu Histórico Reciente ({userProductions.length})
+                <h4 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-amber-300" />
+                  <span>Tu Histórico Personal ({userProductions.length})</span>
                 </h4>
                 <button
                   type="button"
@@ -874,14 +1817,17 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                 </button>
               </div>
               <div className="divide-y divide-white/8">
-                {userProductions.slice(0, 5).map((item) => (
+                {userProductions.slice(0, 6).map((item) => (
                   <div
                     key={item.id}
                     className="py-2.5 flex items-center justify-between gap-4 text-xs"
                   >
                     <button
                       type="button"
-                      onClick={() => setActiveId(item.id)}
+                      onClick={() => {
+                        setActiveId(item.id);
+                        setResultStage('cinema');
+                      }}
                       className="min-w-0 text-left hover:text-rose-300 cursor-pointer"
                     >
                       <p className="font-semibold text-white truncate">{item.title}</p>

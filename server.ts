@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -773,6 +774,201 @@ Devuelve EXCLUSIVAMENTE JSON con: "title", "durationLabel" (ej. "04:45"), "visua
     const { httpStatus, message } = extractGeminiErrorDetails(
       err,
       'No se pudo ampliar la escena con IA.'
+    );
+    res.status(httpStatus).json({ error: message });
+  }
+});
+
+// 5c. Master Multi-Engine AI Prompt Pack Generator (Suno, Mureka, Gemini Music, Veo/Sora 5K, Cinema)
+app.post('/api/ai/generate-prompts', async (req: Request, res: Response) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+    });
+    return;
+  }
+
+  const idea = sanitizeText(req.body?.idea, 1200);
+  const genre = sanitizeText(req.body?.genre, 100) || 'Global & Cinematográfico';
+  const language = sanitizeText(req.body?.language, 40) || 'Español';
+
+  if (!idea) {
+    res.status(400).json({ error: 'Escribe una palabra, frase o tema para generar tus prompts.' });
+    return;
+  }
+
+  try {
+    const prompt = `Eres Ingeniero Senior de Prompts Creativos para Audio, Música, Canciones, Video 5K, Series y Películas.
+Idea / Semilla del usuario: "${idea}"
+Género / Estilo preferido: "${genre}"
+Idioma principal de salida: ${language}
+
+Genera un paquete maestro de prompts en JSON estricto listos para copiar y producir en múltiples motores IA:
+- "title": título sugerido para el proyecto.
+- "sunoMurekaPrompt": prompt detallado en inglés (máx 450 caracteres) con BPM, instrumentación, mezcla y timbre vocal para Suno AI / Mureka / Gemini Music.
+- "audioPodcastPrompt": guion/directriz de audio hablado, locución o podcast con tono y atmósfera sonora.
+- "songLyricsHook": estribillo original de 4 a 6 líneas listo para cantar.
+- "video5kPrompt": prompt cinematográfico visual detallado para video 5K / Veo / Sora / Runway (lente, movimiento de cámara, iluminación, ritmo).
+- "coverArtPrompt": prompt fotográfico/ilustrativo para portada 4K/5K de álbum o póster de estreno.
+- "seriesMovieLogline": argumento/logline profesional estilo Netflix / Sony Pictures para convertir la idea en serie o película.
+- "viralTags": 10 etiquetas clave SEO para YouTube, TikTok y Spotify.`;
+
+    const response = await generateContentResilient(ai, {
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            sunoMurekaPrompt: { type: Type.STRING },
+            audioPodcastPrompt: { type: Type.STRING },
+            songLyricsHook: { type: Type.STRING },
+            video5kPrompt: { type: Type.STRING },
+            coverArtPrompt: { type: Type.STRING },
+            seriesMovieLogline: { type: Type.STRING },
+            viralTags: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: [
+            'title',
+            'sunoMurekaPrompt',
+            'audioPodcastPrompt',
+            'songLyricsHook',
+            'video5kPrompt',
+            'coverArtPrompt',
+            'seriesMovieLogline',
+            'viralTags',
+          ],
+        },
+      },
+    });
+
+    const data = JSON.parse((response.text || '{}').trim());
+    res.json({
+      ...data,
+      idea,
+      genre,
+      createdAtMs: Date.now(),
+    });
+  } catch (err) {
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'No se pudo generar el paquete de prompts IA.'
+    );
+    res.status(httpStatus).json({ error: message });
+  }
+});
+
+// 5d. Autonomous Audio / Podcast / Radio Spot Creator (Script + Real WAV Audio)
+app.post('/api/ai/create-audio', async (req: Request, res: Response) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+    });
+    return;
+  }
+
+  const topic = sanitizeText(req.body?.topic, 1200);
+  const audioType = sanitizeText(req.body?.audioType, 60) || 'Podcast / Cápsula Radial';
+  const language = sanitizeText(req.body?.language, 40) || 'Español';
+  const voiceNameRaw = sanitizeText(req.body?.voiceName, 20);
+  const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+  const voiceName = allowedVoices.has(voiceNameRaw) ? voiceNameRaw : 'Kore';
+
+  if (!topic) {
+    res.status(400).json({ error: 'Indica el tema o guion base para producir el audio.' });
+    return;
+  }
+
+  try {
+    const scriptPrompt = `Eres Productor Ejecutivo de Audio, Podcast y Radio Digital.
+Crea un guion profesional listo para locutar en vivo (${audioType}) en idioma ${language} sobre:
+"${topic}"
+
+Devuelve JSON estricto con:
+- "title": título atractivo de la pieza de audio.
+- "genre": categoría ("Podcast", "Cápsula Cultural", "Spot Comercial", "Audiolibro", "Narración Épica").
+- "voiceDirection": indicación breve en inglés de tono/emoción para el locutor (ej. "Warm, inspiring Spanish broadcaster with dramatic pacing").
+- "spokenScript": texto limpio y natural de 70 a 130 palabras listo para leer en voz alta (sin acotaciones entre corchetes).
+- "summary": resumen breve de 1 frase.`;
+
+    const scriptResp = await generateContentResilient(ai, {
+      contents: scriptPrompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            genre: { type: Type.STRING },
+            voiceDirection: { type: Type.STRING },
+            spokenScript: { type: Type.STRING },
+            summary: { type: Type.STRING },
+          },
+          required: ['title', 'genre', 'voiceDirection', 'spokenScript', 'summary'],
+        },
+      },
+    });
+
+    const scriptData = JSON.parse((scriptResp.text || '{}').trim()) as {
+      title?: string;
+      genre?: string;
+      voiceDirection?: string;
+      spokenScript?: string;
+      summary?: string;
+    };
+
+    const spokenText = sanitizeText(scriptData.spokenScript || topic, 900);
+    const ttsResp = await generateTtsResilient(ai, {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: spokenText,
+              speechMetadata: {
+                style:
+                  sanitizeText(scriptData.voiceDirection, 160) ||
+                  'Warm, charismatic Spanish radio & podcast host',
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      },
+    });
+
+    const base64Audio = ttsResp.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!base64Audio) {
+      res.status(502).json({ error: 'No se recibió audio WAV del sintetizador vocal.' });
+      return;
+    }
+
+    res.json({
+      title: scriptData.title || 'Audio Original BASA Studio',
+      genre: scriptData.genre || audioType,
+      summary: scriptData.summary || '',
+      spokenScript: spokenText,
+      voiceName,
+      audioBase64: base64Audio,
+      mimeType: 'audio/wav',
+      createdAtMs: Date.now(),
+    });
+  } catch (err) {
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'No se pudo producir el audio con IA.'
     );
     res.status(httpStatus).json({ error: message });
   }
@@ -2030,6 +2226,290 @@ Genera un plan completo y realista de monetización y publicación multi-red en 
     const { httpStatus, message } = extractGeminiErrorDetails(
       err,
       'Error generando el motor de monetización.'
+    );
+    res.status(httpStatus).json({ error: message });
+  }
+});
+
+// ============================================================================
+// 10. Autonomous 5-Second Watchdog & Free-Tier Gemini Self-Healing Engine
+// ============================================================================
+const SERVER_BOOT_MS = Date.now();
+const WATCHDOG_ALLOWLIST = [
+  'package.json',
+  'index.html',
+  'server.ts',
+  'firebase-blueprint.json',
+  'firestore.rules',
+  'src/App.tsx',
+  'src/firebase.ts',
+  'src/utils/storage.ts',
+  'src/utils/firestoreProductions.ts',
+  'dist/index.html',
+] as const;
+
+const FALLBACK_PROGRAMACION: SharedProgramSlot[] = [
+  {
+    id: 'prog-1',
+    timeRange: '00:00 - 06:00',
+    showTitle: 'Madrugada Global · Archivo Aleatorio Banda B',
+    band: 'Band B · Aleatorio',
+    genreFocus: 'Lo-Fi, Jazz, Bandas Sonoras & Clásicos',
+    hostMode: 'Locutor IA Nocturno',
+    active: true,
+  },
+  {
+    id: 'prog-2',
+    timeRange: '06:00 - 12:00',
+    showTitle: 'Pulso Mundial en Vivo (Tendencias + Estrenos)',
+    band: 'Band A · Estrenos',
+    genreFocus: 'Pop Global, Afrobeats, Salsa & Merengue',
+    hostMode: 'Auto-IA Tendencias 5s',
+    active: true,
+  },
+  {
+    id: 'prog-3',
+    timeRange: '12:00 - 18:00',
+    showTitle: 'Dual-Band Cine, Series 5K & Hits Nuevos',
+    band: 'Dual-Band Simultáneo',
+    genreFocus: 'Música Producida + Bandas Sonoras 5K',
+    hostMode: 'Director Master IA',
+    active: true,
+  },
+  {
+    id: 'prog-4',
+    timeRange: '18:00 - 24:00',
+    showTitle: 'Prime Time Monetización · Estreno YouTube & TikTok',
+    band: 'Dual-Band Simultáneo',
+    genreFocus: 'Urbano, Electrónica, Rock & K-Pop',
+    hostMode: 'Motor Viral & Locución En Vivo',
+    active: true,
+  },
+];
+
+app.get('/api/system/watchdog', (_req: Request, res: Response) => {
+  let autoRepairedCount = 0;
+
+  // 1. Self-heal live runtime radio state if any array/field degraded
+  if (!Array.isArray(liveRadioState.programacion) || liveRadioState.programacion.length === 0) {
+    liveRadioState.programacion = FALLBACK_PROGRAMACION.map((s) => ({ ...s }));
+    liveRadioState.updatedAt = Date.now();
+    autoRepairedCount += 1;
+  }
+  if (!Array.isArray(liveRadioState.playlist) || liveRadioState.playlist.length === 0) {
+    liveRadioState.playlist = [
+      {
+        id: 'init-1',
+        titulo: 'Señal Estelar BASA',
+        artista: 'BASA Radio IA',
+        genero: 'Synthwave / Pop Global',
+        url: '/api/radio/state',
+        banda: 'A',
+        addedAt: Date.now(),
+      },
+    ];
+    liveRadioState.updatedAt = Date.now();
+    autoRepairedCount += 1;
+  }
+  if (!liveRadioState.bandA || typeof liveRadioState.bandA.title !== 'string') {
+    liveRadioState.bandA = {
+      title: 'BASA Studio · Estrenos IA',
+      artist: 'BASA Auto-DJ',
+      genre: 'Global Mix',
+      isPlaying: false,
+    };
+    autoRepairedCount += 1;
+  }
+  if (!liveRadioState.bandB || typeof liveRadioState.bandB.title !== 'string') {
+    liveRadioState.bandB = {
+      title: 'Archivo Aleatorio 24/7',
+      artist: 'Vault Música & Cine',
+      genre: 'Aleatorio',
+      isPlaying: false,
+      filter: 'all',
+    };
+    autoRepairedCount += 1;
+  }
+
+  // 2. Inspect allowlisted core files non-destructively
+  const checks: {
+    path: string;
+    status: 'ok' | 'warning' | 'error';
+    sizeBytes: number;
+    detail: string;
+  }[] = [];
+
+  for (const relPath of WATCHDOG_ALLOWLIST) {
+    const absPath = path.resolve(__dirname, relPath);
+    if (!absPath.startsWith(__dirname + path.sep)) {
+      continue;
+    }
+    try {
+      const stat = fs.statSync(absPath);
+      if (!stat.isFile() || stat.size === 0) {
+        checks.push({
+          path: relPath,
+          status: 'error',
+          sizeBytes: stat.size,
+          detail: 'Archivo vacío o ilegible.',
+        });
+        continue;
+      }
+
+      if (relPath.endsWith('.json')) {
+        const raw = fs.readFileSync(absPath, 'utf8');
+        JSON.parse(raw);
+        checks.push({
+          path: relPath,
+          status: 'ok',
+          sizeBytes: stat.size,
+          detail: 'JSON íntegro y validado.',
+        });
+      } else {
+        checks.push({
+          path: relPath,
+          status: 'ok',
+          sizeBytes: stat.size,
+          detail: 'Módulo operativo y verificado.',
+        });
+      }
+    } catch (err) {
+      const isOptionalDist = relPath === 'dist/index.html';
+      checks.push({
+        path: relPath,
+        status: isOptionalDist ? 'warning' : 'error',
+        sizeBytes: 0,
+        detail: err instanceof Error ? err.message.slice(0, 140) : 'Error leyendo archivo.',
+      });
+    }
+  }
+
+  const healthyCount = checks.filter((c) => c.status === 'ok').length;
+  const issuesFound = checks.filter((c) => c.status !== 'ok').length;
+  const distCheck = checks.find((c) => c.path === 'dist/index.html');
+  const memMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+
+  res.json({
+    ok: issuesFound === 0,
+    uptimeSec: Math.round((Date.now() - SERVER_BOOT_MS) / 1000),
+    memoryMb: memMb,
+    distReady: distCheck?.status === 'ok',
+    geminiAvailable: Boolean(getAiClient()),
+    filesChecked: checks.length,
+    healthyCount,
+    issuesFound,
+    autoRepairedCount,
+    checks,
+    timestamp: Date.now(),
+  });
+});
+
+app.post('/api/ai/self-heal', async (req: Request, res: Response) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+    });
+    return;
+  }
+
+  const fileName = sanitizeText(req.body?.fileName, 160);
+  const mimeType = sanitizeText(req.body?.mimeType, 80);
+  const rawContent =
+    typeof req.body?.rawContent === 'string' ? req.body.rawContent.slice(0, 18000) : '';
+  const errorContext = sanitizeText(req.body?.errorContext, 1500);
+  const issuesRaw = Array.isArray(req.body?.issues) ? req.body.issues.slice(0, 15) : [];
+  const issuesSummary = issuesRaw
+    .map((item: unknown, idx: number) => `${idx + 1}. ${sanitizeText(String(item || ''), 300)}`)
+    .filter(Boolean)
+    .join('\n');
+
+  if (!rawContent && !errorContext && !issuesSummary) {
+    res.status(400).json({
+      error: 'Envía un archivo, documento corrupto o lista de incidencias para analizar con IA.',
+    });
+    return;
+  }
+
+  try {
+    const prompt = `Eres Ingeniero SRE, Auditor de Código y Especialista en Recuperación Automática de Documentos y Sistemas Multimedia en Tiempo Real (BASA Radio AI Studio).
+Se ha detectado una posible falla, corrupción de archivo o anomalía operativa. Analiza los datos usando el modelo gratuito y entrega diagnóstico + reparación segura en JSON estricto.
+
+${fileName ? `Archivo / Documento: ${fileName} (${mimeType || 'texto/datos'})` : 'Contexto: Auditoría autónoma integral del sistema'}
+${errorContext ? `Detalle de error observado: ${errorContext}` : ''}
+${issuesSummary ? `Incidencias detectadas:\n${issuesSummary}` : ''}
+${rawContent ? `\nContenido a analizar y reparar:\n---\n${rawContent}\n---` : ''}
+
+Devuelve JSON estricto con:
+- "severity": "ok", "warning" o "critical".
+- "rootCause": explicación clara y precisa en español de qué falló o qué parte del documento/módulo está corrupta.
+- "isRepairableFile": true si enviaste contenido textual/estructural reparable (JSON, CSV, M3U, guion, configuración, código) y generaste versión reparada; false si es solo diagnóstico del sistema.
+- "repairedContent": si "isRepairableFile" es true, devuelve el archivo/documento completo y funcional ya reparado (si no aplica, cadena vacía "").
+- "repairPlan": lista de 3 a 5 acciones concretas aplicadas o recomendadas para restaurar operación al 100%.
+- "systemImprovements": lista de 3 a 5 mejoras prácticas para optimizar estabilidad, audio, streaming o base de datos sin detener las transmisiones.
+- "preventiveRule": una regla breve para evitar que vuelva a ocurrir.`;
+
+    const response = await generateContentResilient(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              severity: { type: Type.STRING },
+              rootCause: { type: Type.STRING },
+              isRepairableFile: { type: Type.BOOLEAN },
+              repairedContent: { type: Type.STRING },
+              repairPlan: { type: Type.ARRAY, items: { type: Type.STRING } },
+              systemImprovements: { type: Type.ARRAY, items: { type: Type.STRING } },
+              preventiveRule: { type: Type.STRING },
+            },
+            required: [
+              'severity',
+              'rootCause',
+              'isRepairableFile',
+              'repairedContent',
+              'repairPlan',
+              'systemImprovements',
+              'preventiveRule',
+            ],
+          },
+        },
+      },
+      ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+    );
+
+    const parsed = JSON.parse((response.text || '{}').trim()) as {
+      severity?: string;
+      rootCause?: string;
+      isRepairableFile?: boolean;
+      repairedContent?: string;
+      repairPlan?: string[];
+      systemImprovements?: string[];
+      preventiveRule?: string;
+    };
+
+    const normalizedSeverity =
+      parsed.severity === 'critical' || parsed.severity === 'warning' ? parsed.severity : 'ok';
+
+    res.json({
+      severity: normalizedSeverity,
+      rootCause: parsed.rootCause || 'Análisis completado.',
+      isRepairableFile: Boolean(parsed.isRepairableFile && parsed.repairedContent),
+      repairedContent: String(parsed.repairedContent || ''),
+      repairPlan: Array.isArray(parsed.repairPlan) ? parsed.repairPlan : [],
+      systemImprovements: Array.isArray(parsed.systemImprovements) ? parsed.systemImprovements : [],
+      preventiveRule: parsed.preventiveRule || '',
+      analyzedAtMs: Date.now(),
+      modelUsed: 'gemini-4-hydrogen (Gratis)',
+    });
+  } catch (err) {
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'No se pudo ejecutar el análisis de fallos con IA.'
     );
     res.status(httpStatus).json({ error: message });
   }

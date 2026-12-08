@@ -21,10 +21,12 @@ import {
   LogOut,
   Cpu,
   Smartphone,
+  ShieldCheck,
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AiGeneratedSong,
+  CreationEngineMode,
   CreativeProduction,
   DrumStyle,
   LicenseTier,
@@ -32,8 +34,11 @@ import {
   Playlist,
   RadioStream,
   RecentPlayEntry,
+  SelfHealRepairEvent,
+  ServerWatchdogReport,
   StationConfig,
   StreamlitBridgeState,
+  SystemSubsystemCheck,
   Track,
 } from './types/radio';
 import {
@@ -90,6 +95,8 @@ import { PlaylistsView } from './components/PlaylistsView';
 import { StreamsView } from './components/StreamsView';
 import { EqualizerSettingsView } from './components/EqualizerSettingsView';
 import { YouTubePlaylistPremiereModal } from './components/YouTubePlaylistPremiereModal';
+import { SelfHealMonitorView } from './components/SelfHealMonitorView';
+import { runAutonomousSystemAudit } from './utils/selfHealEngine';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'studio', label: 'Estudio en Vivo', icon: Radio },
@@ -97,6 +104,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'creative-studio', label: 'Crear Espacio', icon: Clapperboard },
   { id: 'cinema-vault', label: 'Cine y Series 5K HD', icon: Film },
   { id: 'master-control', label: 'Control Master & Streamlit', icon: Cpu },
+  { id: 'self-heal', label: 'Auto-Reparación IA 5s', icon: ShieldCheck },
   { id: 'library', label: 'Mi Música', icon: Music },
   { id: 'playlists', label: 'Programas y Listas', icon: ListMusic },
   { id: 'streams', label: 'Emisoras Online', icon: Globe },
@@ -105,6 +113,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
 
 export default function App() {
   const [activeView, setActiveView] = useState<NavSection>('studio');
+  const [creativeEngineMode, setCreativeEngineMode] = useState<CreationEngineMode>('song');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -148,8 +157,21 @@ export default function App() {
     new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
   );
 
+  // Autonomous 5-Second Self-Healing & Watchdog State
+  const [autoMonitorEnabled, setAutoMonitorEnabled] = useState(true);
+  const [secondsToNextScan, setSecondsToNextScan] = useState(5);
+  const [isScanningHealth, setIsScanningHealth] = useState(false);
+  const [lastScanAtMs, setLastScanAtMs] = useState<number | null>(null);
+  const [serverLatencyMs, setServerLatencyMs] = useState<number | null>(null);
+  const [serverWatchdogReport, setServerWatchdogReport] = useState<ServerWatchdogReport | null>(null);
+  const [healthSubsystems, setHealthSubsystems] = useState<SystemSubsystemCheck[]>([]);
+  const [detectedIssueSummaries, setDetectedIssueSummaries] = useState<string[]>([]);
+  const [repairHistory, setRepairHistory] = useState<SelfHealRepairEvent[]>([]);
+
   const globalFileInputRef = useRef<HTMLInputElement | null>(null);
   const prevVolumeRef = useRef(0.85);
+  const repairedProdIdsRef = useRef<Set<string>>(new Set());
+  const isScanningRef = useRef(false);
 
   // Firebase Auth & strictly user-segregated Firestore listeners
   useEffect(() => {
@@ -510,6 +532,131 @@ export default function App() {
     });
   }, []);
 
+  // Latest state ref for zero-jitter 5s autonomous watchdog
+  const auditStateRef = useRef({
+    config,
+    tracks,
+    aiSongs,
+    playlists,
+    queueIds,
+    streams,
+    userProductions,
+    user,
+  });
+  auditStateRef.current = {
+    config,
+    tracks,
+    aiSongs,
+    playlists,
+    queueIds,
+    streams,
+    userProductions,
+    user,
+  };
+
+  const runSelfHealScan = useCallback(async () => {
+    if (isScanningRef.current) return;
+    isScanningRef.current = true;
+    setIsScanningHealth(true);
+
+    try {
+      const snap = auditStateRef.current;
+      const outcome = await runAutonomousSystemAudit({
+        config: snap.config,
+        tracks: snap.tracks,
+        aiSongs: snap.aiSongs,
+        playlists: snap.playlists,
+        queueIds: snap.queueIds,
+        streams: snap.streams,
+        userProductions: snap.userProductions,
+        repairedProdIds: repairedProdIdsRef.current,
+      });
+
+      setHealthSubsystems(outcome.subsystems);
+      setServerWatchdogReport(outcome.serverReport);
+      setServerLatencyMs(outcome.serverLatencyMs);
+      setDetectedIssueSummaries(outcome.detectedIssueSummaries);
+      setLastScanAtMs(Date.now());
+
+      if (outcome.configPatch) {
+        updateConfig(outcome.configPatch);
+      }
+
+      if (outcome.repairedTracks.length > 0) {
+        await saveTracksBatch(outcome.repairedTracks).catch(() => {});
+        const map = new Map(outcome.repairedTracks.map((t) => [t.id, t]));
+        setTracks((prev) => prev.map((t) => map.get(t.id) || t));
+      }
+
+      if (outcome.repairedAiSongs.length > 0) {
+        await Promise.all(outcome.repairedAiSongs.map((s) => saveAiSong(s).catch(() => {})));
+        const map = new Map(outcome.repairedAiSongs.map((s) => [s.id, s]));
+        setAiSongs((prev) => prev.map((s) => map.get(s.id) || s));
+      }
+
+      if (outcome.repairedQueueIds) {
+        setQueueIds(outcome.repairedQueueIds);
+      }
+
+      if (outcome.repairedPlaylists) {
+        setPlaylists(outcome.repairedPlaylists);
+        savePlaylists(outcome.repairedPlaylists).catch(() => {});
+      }
+
+      if (outcome.firestoreRepairs.length > 0 && snap.user) {
+        for (const fix of outcome.firestoreRepairs) {
+          updateUserProductionMetadata(snap.user.uid, fix.production, fix.updates).catch(() => {});
+        }
+      }
+
+      if (outcome.events.length > 0) {
+        setRepairHistory((prev) => [...outcome.events, ...prev].slice(0, 50));
+      }
+    } finally {
+      isScanningRef.current = false;
+      setIsScanningHealth(false);
+    }
+  }, [updateConfig]);
+
+  // Autonomous 5-Second Self-Healing Loop (never interrupts active playback)
+  useEffect(() => {
+    if (!isLoaded) return;
+    runSelfHealScan();
+  }, [isLoaded, runSelfHealScan]);
+
+  useEffect(() => {
+    if (!isLoaded || !autoMonitorEnabled) return;
+    let remaining = 5;
+    setSecondsToNextScan(remaining);
+    const id = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        remaining = 5;
+        setSecondsToNextScan(5);
+        void runSelfHealScan();
+      } else {
+        setSecondsToNextScan(remaining);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isLoaded, autoMonitorEnabled, runSelfHealScan]);
+
+  const handleLogAiRepairEvent = useCallback(
+    (event: Omit<SelfHealRepairEvent, 'id' | 'timestamp'>) => {
+      setRepairHistory((prev) =>
+        [
+          {
+            ...event,
+            id: `ev-manual-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: Date.now(),
+          },
+          ...prev,
+        ].slice(0, 50)
+      );
+    },
+    []
+  );
+
   // Handle multi-file music upload
   const handleFilesSelected = useCallback(
     async (fileList: FileList | File[]) => {
@@ -795,6 +942,57 @@ export default function App() {
     },
     [playTrack]
   );
+
+  const handleSaveAudioTrack = useCallback(
+    async (
+      audio: {
+        title: string;
+        artist: string;
+        genre: string;
+        duration: number;
+        lyrics?: string;
+        audioBlob: Blob;
+      },
+      playImmediately = false
+    ) => {
+      const trackId = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const audioTrack: Track = {
+        id: trackId,
+        title: audio.title,
+        artist: audio.artist,
+        album: 'BASA Voz & Podcast IA',
+        genre: audio.genre,
+        duration: audio.duration,
+        fileSize: audio.audioBlob.size,
+        mimeType: 'audio/wav',
+        fileName: `${audio.title}.wav`,
+        coverUrl: '/src/assets/images/basa_station_cover_1795431407775.jpg',
+        isFavorite: false,
+        isJingle: false,
+        isStarter: false,
+        isAiGenerated: true,
+        lyrics: audio.lyrics,
+        playCount: 0,
+        addedAt: Date.now(),
+        audioBlob: audio.audioBlob,
+      };
+      await saveTrack(audioTrack);
+      setTracks((prev) => [audioTrack, ...prev]);
+      setQueueIds((prev) => [trackId, ...prev]);
+      if (playImmediately) {
+        window.setTimeout(() => {
+          playTrack(trackId, false);
+        }, 60);
+      }
+    },
+    [playTrack]
+  );
+
+  const handleOpenCreateMode = useCallback((mode: CreationEngineMode) => {
+    setCreativeEngineMode(mode);
+    setActiveView('creative-studio');
+    setMobileNavOpen(false);
+  }, []);
 
   // Global window drag-and-drop for effortless music upload from anywhere
   const handleWindowDragOver = (e: React.DragEvent) => {
@@ -1126,6 +1324,7 @@ export default function App() {
                   onBandBSetFilter={setBandBPoolFilter}
                   onOpenMasterControl={() => setActiveView('master-control')}
                   onOpenDeviceMode={() => setDeviceMode(true)}
+                  onOpenCreateMode={handleOpenCreateMode}
                 />
               )}
 
@@ -1145,6 +1344,7 @@ export default function App() {
                   user={user}
                   authLoading={authLoading}
                   userProductions={userProductions}
+                  initialMode={creativeEngineMode}
                   onSignIn={handleSignIn}
                   onCreateProduction={handleCreateProduction}
                   onUpdateProduction={handleUpdateProductionMetadata}
@@ -1152,6 +1352,9 @@ export default function App() {
                   onSignContract={handleSignContract}
                   onUnlockPayment={handleUnlockPayment}
                   onTogglePublic={handleTogglePublicCatalog}
+                  onSaveAiSong={handleSaveAiSong}
+                  onPublishToRadio={handlePublishAiSongToRadio}
+                  onSaveAudioTrack={handleSaveAudioTrack}
                   onOpenCinemaVault={() => setActiveView('cinema-vault')}
                 />
               )}
@@ -1255,6 +1458,23 @@ export default function App() {
                   config={config}
                   tracks={tracks}
                   onUpdateConfig={updateConfig}
+                />
+              )}
+
+              {activeView === 'self-heal' && (
+                <SelfHealMonitorView
+                  autoMonitorEnabled={autoMonitorEnabled}
+                  secondsToNextScan={secondsToNextScan}
+                  isScanning={isScanningHealth}
+                  lastScanAtMs={lastScanAtMs}
+                  serverLatencyMs={serverLatencyMs}
+                  serverReport={serverWatchdogReport}
+                  subsystems={healthSubsystems}
+                  detectedIssueSummaries={detectedIssueSummaries}
+                  repairHistory={repairHistory}
+                  onToggleAutoMonitor={() => setAutoMonitorEnabled((v) => !v)}
+                  onRunScanNow={runSelfHealScan}
+                  onLogAiEvent={handleLogAiRepairEvent}
                 />
               )}
             </>

@@ -27,10 +27,16 @@ import {
   Smartphone,
   Film,
   Loader2,
+  Music,
+  Sparkles,
+  Wand2,
+  Tv,
+  Video,
 } from 'lucide-react';
 import {
   BandBPoolFilter,
   BandBState,
+  CreationEngineMode,
   PlaybackState,
   RadioStream,
   StationConfig,
@@ -76,6 +82,7 @@ interface StudioConsoleViewProps {
   onBandBSetFilter: (filter: BandBPoolFilter) => void;
   onOpenMasterControl: () => void;
   onOpenDeviceMode: () => void;
+  onOpenCreateMode: (mode: CreationEngineMode) => void;
 }
 
 export const StudioConsoleView: React.FC<StudioConsoleViewProps> = ({
@@ -114,6 +121,7 @@ export const StudioConsoleView: React.FC<StudioConsoleViewProps> = ({
   onBandBSetFilter,
   onOpenMasterControl,
   onOpenDeviceMode,
+  onOpenCreateMode,
 }) => {
   const isStream = playback.mode === 'stream' && Boolean(currentStream);
   const displayTitle = isStream
@@ -416,6 +424,53 @@ export const StudioConsoleView: React.FC<StudioConsoleViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Centro de Creación Integral 7-en-1 */}
+      <section className="rounded-xl border border-white/10 bg-[#121722] p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/8 pb-3">
+          <div>
+            <h3 className="text-base font-semibold text-white">
+              Centro de Creación &amp; Producción 100/100
+            </h3>
+            <p className="text-xs text-slate-400">
+              Acceso directo a los 7 motores autónomos en producción: audio, música, canciones, prompts, series, videos y películas 5K
+            </p>
+          </div>
+          <span className="text-xs font-medium text-amber-300 whitespace-nowrap shrink-0">
+            7 Motores Activos Online
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+          {(
+            [
+              { id: 'audio', label: 'Audio & Voz', sub: 'Podcast y WAV', icon: Mic },
+              { id: 'music', label: 'Música', sub: 'Instrumental', icon: Music },
+              { id: 'song', label: 'Canciones', sub: 'Letra + Voz IA', icon: Sparkles },
+              { id: 'prompt', label: 'Prompts IA', sub: 'Multi-motor', icon: Wand2 },
+              { id: 'series', label: 'Series', sub: 'Episodios 5K', icon: Tv },
+              { id: 'video', label: 'Videos 5K', sub: 'Videoclip HD', icon: Video },
+              { id: 'movie', label: 'Películas 5K', sub: 'Cine y guion', icon: Film },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onOpenCreateMode(item.id)}
+                className="text-left rounded-lg bg-[#0B0E14] hover:bg-rose-600/15 border border-white/10 hover:border-rose-500/60 px-3 py-3 transition-colors cursor-pointer group"
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-white whitespace-nowrap">
+                  <Icon className="w-3.5 h-3.5 text-amber-300 group-hover:text-rose-400 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1 truncate">{item.sub}</p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Emisora Dual-Band Simultánea (Banda A + Banda B) */}
       <section className="rounded-xl border border-white/10 bg-[#121722] p-5 space-y-4">
