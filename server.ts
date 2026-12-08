@@ -1822,9 +1822,11 @@ if auto_refresh:
 }
 
 function buildGitHubWorkflow(backendBase: string): string {
-  return `name: Auto-Sync BASA Radio & Streamlit Engine
+  return `name: Auto-Sync BASA Radio, Streamlit & Render CI
 
 on:
+  push:
+    branches: [ main, master ]
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
@@ -1833,7 +1835,7 @@ permissions:
   contents: write
 
 jobs:
-  sync-streamlit-files:
+  sync-and-deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -1849,6 +1851,12 @@ jobs:
           curl -fsSL "$BASA_BACKEND/api/streamlit/export-config" -o .streamlit/config.toml
           printf "streamlit>=1.36.0\\nrequests>=2.31.0\\n" > requirements.txt
 
+      - name: Run Free-Tier Watchdog & Health Verification
+        env:
+          BASA_BACKEND: \${{ secrets.BASA_BACKEND_URL || '${backendBase}' }}
+        run: |
+          curl -fsSL "$BASA_BACKEND/api/system/watchdog" | head -c 500
+
       - name: Commit and push updates for Streamlit Cloud auto-deploy
         run: |
           git config user.name "BASA Autonomous Bot"
@@ -1859,6 +1867,15 @@ jobs:
             git push
           else
             echo "Sin cambios nuevos."
+          fi
+
+      - name: Trigger Render Auto-Deploy Hook (if configured)
+        env:
+          RENDER_HOOK: \${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_HOOK" ]; then
+            curl -fsSL -X POST "$RENDER_HOOK"
+            echo "Render deploy triggered."
           fi
 `;
 }
@@ -2510,6 +2527,617 @@ Devuelve JSON estricto con:
     const { httpStatus, message } = extractGeminiErrorDetails(
       err,
       'No se pudo ejecutar el análisis de fallos con IA.'
+    );
+    res.status(httpStatus).json({ error: message });
+  }
+});
+
+// ============================================================================
+// 11. Developer Installer, Render & Streamlit Auto-Launcher, Multi-Cloud Backup & Enterprise Trends
+// ============================================================================
+function isSafePublicHttpsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === '0.0.0.0' ||
+      host === '[::1]' ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const devInfraState = {
+  githubRepo: (process.env.GITHUB_REPO || '').trim(),
+  githubBranch: 'main',
+  renderServiceName: 'basa-radio-ai-studio',
+  renderServiceUrl: '',
+  streamlitAppUrl: 'https://basa76-audio-video-ai-studio.streamlit.app/',
+  backendPublicUrl: (process.env.APP_URL || '').trim(),
+  lastBackupAtMs: null as number | null,
+  lastDeployAtMs: null as number | null,
+};
+
+let serverBackupSnapshot: {
+  checksum: string;
+  createdAtMs: number;
+  stationName: string;
+  tracks: unknown[];
+  aiSongs: unknown[];
+  playlists: unknown[];
+  productions: unknown[];
+  programacion: SharedProgramSlot[];
+} = {
+  checksum: 'init',
+  createdAtMs: Date.now(),
+  stationName: liveRadioState.stationName,
+  tracks: [],
+  aiSongs: [],
+  playlists: [],
+  productions: [],
+  programacion: liveRadioState.programacion,
+};
+
+function buildRenderBlueprintYaml(serviceName: string, branch: string): string {
+  const safeName = serviceName.replace(/[^a-zA-Z0-9-]/g, '-').toLowerCase() || 'basa-radio-ai-studio';
+  const safeBranch = branch.replace(/[^a-zA-Z0-9_.\-/]/g, '') || 'main';
+  return `services:
+  - type: web
+    name: ${safeName}
+    runtime: node
+    plan: free
+    branch: ${safeBranch}
+    autoDeploy: true
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        sync: false
+      - key: RENDER_DEPLOY_HOOK_URL
+        sync: false
+      - key: BACKUP_WEBHOOK_URL
+        sync: false
+`;
+}
+
+function buildAutoInstallerBash(repo: string, backendBase: string): string {
+  const safeRepo = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)
+    ? repo
+    : 'TU_USUARIO/TU_REPOSITORIO';
+  return `#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== Instalador y Lanzador Automatico BASA Radio AI Studio (Node + Streamlit) ==="
+BACKEND_URL="\${BASA_BACKEND_URL:-${backendBase}}"
+GITHUB_SLUG="\${GITHUB_REPO:-${safeRepo}}"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "Instala Node.js 22+ antes de continuar: https://nodejs.org/"
+  exit 1
+fi
+
+echo "[1/4] Instalando dependencias Node.js..."
+npm install
+
+echo "[2/4] Compilando produccion Vite (dist/)..."
+npm run build
+
+echo "[3/4] Sincronizando cliente Streamlit autonomo..."
+mkdir -p .streamlit
+curl -fsSL "$BACKEND_URL/api/streamlit/export-app" -o app.py || true
+curl -fsSL "$BACKEND_URL/api/streamlit/export-engine" -o basa_ai_engine.py || true
+curl -fsSL "$BACKEND_URL/api/streamlit/export-config" -o .streamlit/config.toml || true
+printf "streamlit>=1.36.0\\nrequests>=2.31.0\\n" > requirements.txt
+
+if command -v python3 >/dev/null 2>&1; then
+  python3 -m pip install --quiet -r requirements.txt || true
+fi
+
+echo "[4/4] Iniciando servidor de produccion en puerto 3000..."
+NODE_ENV=production npm start &
+SERVER_PID=$!
+
+if command -v streamlit >/dev/null 2>&1; then
+  echo "Lanzando Streamlit en puerto 8501 conectado a $BACKEND_URL..."
+  streamlit run app.py --server.port 8501 --server.headless true &
+fi
+
+echo "Sistema listo en http://localhost:3000 y Streamlit en http://localhost:8501 (Repo: $GITHUB_SLUG)"
+wait $SERVER_PID
+`;
+}
+
+function buildAutoInstallerPowerShell(repo: string, backendBase: string): string {
+  const safeRepo = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)
+    ? repo
+    : 'TU_USUARIO/TU_REPOSITORIO';
+  return `$ErrorActionPreference = "Stop"
+Write-Host "=== Instalador y Lanzador Automatico BASA Radio AI Studio (Windows) ==="
+$Backend = if ($env:BASA_BACKEND_URL) { $env:BASA_BACKEND_URL } else { "${backendBase}" }
+$Repo = if ($env:GITHUB_REPO) { $env:GITHUB_REPO } else { "${safeRepo}" }
+
+npm install
+npm run build
+
+New-Item -ItemType Directory -Force -Path ".streamlit" | Out-Null
+Invoke-WebRequest -Uri "$Backend/api/streamlit/export-app" -OutFile "app.py"
+Invoke-WebRequest -Uri "$Backend/api/streamlit/export-engine" -OutFile "basa_ai_engine.py"
+Invoke-WebRequest -Uri "$Backend/api/streamlit/export-config" -OutFile ".streamlit/config.toml"
+"streamlit>=1.36.0\`nrequests>=2.31.0" | Out-File -Encoding utf8 "requirements.txt"
+
+if (Get-Command python -ErrorAction SilentlyContinue) {
+  python -m pip install --quiet -r requirements.txt
+  Start-Process -NoNewWindow streamlit -ArgumentList "run app.py --server.port 8501 --server.headless true"
+}
+
+$env:NODE_ENV = "production"
+Write-Host "Iniciando BASA Radio Studio ($Repo) en http://localhost:3000 ..."
+npm start
+`;
+}
+
+app.get('/api/dev/status', (req: Request, res: Response) => {
+  const token = (process.env.GITHUB_TOKEN || '').trim();
+  const repoEnv = (process.env.GITHUB_REPO || '').trim();
+  const effectiveRepo = devInfraState.githubRepo || repoEnv;
+  const repoValid = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(effectiveRepo);
+  const renderHook = (process.env.RENDER_DEPLOY_HOOK_URL || '').trim();
+  const backupHook = (process.env.BACKUP_WEBHOOK_URL || '').trim();
+  const safeBackend = devInfraState.backendPublicUrl || resolveBackendBase(req);
+
+  res.json({
+    githubRepo: repoValid ? effectiveRepo : '',
+    githubBranch: devInfraState.githubBranch,
+    renderServiceName: devInfraState.renderServiceName,
+    renderServiceUrl: devInfraState.renderServiceUrl,
+    streamlitAppUrl: devInfraState.streamlitAppUrl,
+    backendPublicUrl: safeBackend,
+    githubTokenConfigured: Boolean(token),
+    renderHookConfigured: Boolean(renderHook && isSafePublicHttpsUrl(renderHook)),
+    backupWebhookConfigured: Boolean(backupHook && isSafePublicHttpsUrl(backupHook)),
+    geminiConfigured: Boolean(getAiClient()),
+    lastBackupAtMs: devInfraState.lastBackupAtMs,
+    lastDeployAtMs: devInfraState.lastDeployAtMs,
+    backupNodesCount: 3 + (token && repoValid ? 1 : 0) + (backupHook ? 1 : 0),
+  });
+});
+
+app.post('/api/dev/configure', (req: Request, res: Response) => {
+  const repo = sanitizeText(req.body?.githubRepo, 120);
+  const branch = sanitizeText(req.body?.githubBranch, 60) || 'main';
+  const renderServiceName = sanitizeText(req.body?.renderServiceName, 80) || 'basa-radio-ai-studio';
+  const renderServiceUrl = sanitizeText(req.body?.renderServiceUrl, 240);
+  const streamlitAppUrl = sanitizeText(req.body?.streamlitAppUrl, 240);
+  const backendPublicUrl = sanitizeText(req.body?.backendPublicUrl, 240);
+
+  if (repo && !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+    res.status(400).json({
+      error: 'El repositorio GitHub debe usar el formato propietario/repositorio.',
+    });
+    return;
+  }
+  if (renderServiceUrl && !isSafePublicHttpsUrl(renderServiceUrl)) {
+    res.status(400).json({ error: 'La URL de Render debe comenzar con https:// pública válida.' });
+    return;
+  }
+  if (streamlitAppUrl && !isSafePublicHttpsUrl(streamlitAppUrl)) {
+    res.status(400).json({ error: 'La URL de Streamlit debe comenzar con https:// pública válida.' });
+    return;
+  }
+  if (backendPublicUrl && !isSafePublicHttpsUrl(backendPublicUrl)) {
+    res.status(400).json({ error: 'La URL pública del backend debe comenzar con https:// válida.' });
+    return;
+  }
+
+  if (repo) devInfraState.githubRepo = repo;
+  devInfraState.githubBranch = branch.replace(/[^a-zA-Z0-9_.\-/]/g, '') || 'main';
+  devInfraState.renderServiceName = renderServiceName;
+  if (renderServiceUrl) devInfraState.renderServiceUrl = renderServiceUrl;
+  if (streamlitAppUrl) {
+    devInfraState.streamlitAppUrl = streamlitAppUrl;
+    liveRadioState.streamlit.appUrl = streamlitAppUrl;
+  }
+  if (backendPublicUrl) devInfraState.backendPublicUrl = backendPublicUrl;
+
+  res.json({ ok: true, state: devInfraState });
+});
+
+app.get('/api/dev/download/:artifact', (req: Request, res: Response) => {
+  const artifact = sanitizeText(req.params?.artifact, 60);
+  const safeBackend = devInfraState.backendPublicUrl || resolveBackendBase(req);
+  const effectiveRepo = devInfraState.githubRepo || (process.env.GITHUB_REPO || '').trim();
+
+  if (artifact === 'render.yaml') {
+    res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="render.yaml"');
+    res.send(buildRenderBlueprintYaml(devInfraState.renderServiceName, devInfraState.githubBranch));
+    return;
+  }
+  if (artifact === 'install_basa_auto.sh') {
+    res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="install_basa_auto.sh"');
+    res.send(buildAutoInstallerBash(effectiveRepo, safeBackend));
+    return;
+  }
+  if (artifact === 'install_basa_auto.ps1') {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="install_basa_auto.ps1"');
+    res.send(buildAutoInstallerPowerShell(effectiveRepo, safeBackend));
+    return;
+  }
+  if (artifact === 'auto_sync_basa.yml') {
+    res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="auto_sync_basa.yml"');
+    res.send(buildGitHubWorkflow(safeBackend));
+    return;
+  }
+  res.status(404).json({ error: 'Artefacto instalador no reconocido.' });
+});
+
+app.post('/api/dev/push-installer-to-github', async (req: Request, res: Response) => {
+  const token = (process.env.GITHUB_TOKEN || '').trim();
+  const repoFromBody = sanitizeText(req.body?.repo, 120);
+  const repo = (repoFromBody || devInfraState.githubRepo || process.env.GITHUB_REPO || '').trim();
+
+  if (!token) {
+    res.status(400).json({
+      error:
+        'Configura GITHUB_TOKEN y GITHUB_REPO en Settings > Secrets de AI Studio para desplegar automáticamente al repositorio GitHub.',
+    });
+    return;
+  }
+  if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+    res.status(400).json({
+      error: 'Formato inválido. Usa propietario/repositorio (ej. usuario/basa-radio).',
+    });
+    return;
+  }
+
+  devInfraState.githubRepo = repo;
+  const safeBackend = devInfraState.backendPublicUrl || resolveBackendBase(req);
+  const filesToPush = [
+    { path: 'render.yaml', content: buildRenderBlueprintYaml(devInfraState.renderServiceName, devInfraState.githubBranch) },
+    { path: 'install_basa_auto.sh', content: buildAutoInstallerBash(repo, safeBackend) },
+    { path: 'install_basa_auto.ps1', content: buildAutoInstallerPowerShell(repo, safeBackend) },
+    { path: 'app.py', content: buildStreamlitApp(safeBackend) },
+    { path: 'basa_ai_engine.py', content: buildPythonEngine(safeBackend) },
+    { path: '.streamlit/config.toml', content: buildConfigToml() },
+    { path: 'requirements.txt', content: buildRequirementsTxt() },
+    { path: '.github/workflows/auto_sync_basa.yml', content: buildGitHubWorkflow(safeBackend) },
+  ];
+
+  try {
+    const results: { path: string; status: string }[] = [];
+    for (const file of filesToPush) {
+      const result = await commitFileToGitHub({
+        token,
+        repo,
+        filePath: file.path,
+        content: file.content,
+        message: 'chore: install & sync BASA Radio Render + Streamlit autonomous launcher',
+      });
+      results.push(result);
+    }
+    devInfraState.lastDeployAtMs = Date.now();
+    res.json({ ok: true, repo, files: results });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Error subiendo instaladores a GitHub.';
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post('/api/dev/trigger-render-deploy', async (_req: Request, res: Response) => {
+  const renderHook = (process.env.RENDER_DEPLOY_HOOK_URL || '').trim();
+  if (!renderHook) {
+    res.status(400).json({
+      error: 'Configura RENDER_DEPLOY_HOOK_URL en Settings > Secrets para disparar despliegues automáticos en Render.',
+    });
+    return;
+  }
+  try {
+    const parsed = new URL(renderHook);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'api.render.com') {
+      res.status(400).json({ error: 'RENDER_DEPLOY_HOOK_URL debe apuntar a https://api.render.com/deploy/...' });
+      return;
+    }
+    const resp = await fetch(renderHook, { method: 'POST' });
+    if (!resp.ok) {
+      const text = await resp.text();
+      res.status(502).json({ error: `Render respondió HTTP ${resp.status}: ${text.slice(0, 140)}` });
+      return;
+    }
+    devInfraState.lastDeployAtMs = Date.now();
+    res.json({ ok: true, triggeredAtMs: devInfraState.lastDeployAtMs });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Error conectando con Render Deploy Hook.',
+    });
+  }
+});
+
+app.post('/api/backup/snapshot', async (req: Request, res: Response) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const tracks = Array.isArray(body.tracks) ? body.tracks.slice(0, 120) : [];
+  const aiSongs = Array.isArray(body.aiSongs) ? body.aiSongs.slice(0, 80) : [];
+  const playlists = Array.isArray(body.playlists) ? body.playlists.slice(0, 40) : [];
+  const productions = Array.isArray(body.productions) ? body.productions.slice(0, 80) : [];
+  const stationName = sanitizeText(body.stationName, 100) || liveRadioState.stationName;
+
+  const now = Date.now();
+  const checksum = `basa-${now.toString(36)}-${tracks.length + aiSongs.length + productions.length}`;
+  serverBackupSnapshot = {
+    checksum,
+    createdAtMs: now,
+    stationName,
+    tracks,
+    aiSongs,
+    playlists,
+    productions,
+    programacion: liveRadioState.programacion,
+  };
+  devInfraState.lastBackupAtMs = now;
+
+  // Optional external free webhook mirror (only if configured in Secrets & safe public HTTPS)
+  let externalWebhookSynced = false;
+  const backupHook = (process.env.BACKUP_WEBHOOK_URL || '').trim();
+  if (backupHook && isSafePublicHttpsUrl(backupHook)) {
+    try {
+      const hookResp = await fetch(backupHook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'basa-radio-ai-studio',
+          checksum,
+          createdAtMs: now,
+          counts: {
+            tracks: tracks.length,
+            aiSongs: aiSongs.length,
+            playlists: playlists.length,
+            productions: productions.length,
+          },
+          snapshot: serverBackupSnapshot,
+        }),
+      });
+      externalWebhookSynced = hookResp.ok;
+    } catch {
+      externalWebhookSynced = false;
+    }
+  }
+
+  const base = devInfraState.backendPublicUrl || resolveBackendBase(req);
+  res.json({
+    ok: true,
+    checksum,
+    createdAtMs: now,
+    itemCount: tracks.length + aiSongs.length + playlists.length + productions.length,
+    externalWebhookSynced,
+    downloadUrl: `${base}/api/backup/download`,
+    shareUrl: `${base}/?listen=1`,
+  });
+});
+
+app.get('/api/backup/snapshot', (req: Request, res: Response) => {
+  const base = devInfraState.backendPublicUrl || resolveBackendBase(req);
+  res.json({
+    checksum: serverBackupSnapshot.checksum,
+    createdAtMs: serverBackupSnapshot.createdAtMs,
+    stationName: serverBackupSnapshot.stationName,
+    counts: {
+      tracks: serverBackupSnapshot.tracks.length,
+      aiSongs: serverBackupSnapshot.aiSongs.length,
+      playlists: serverBackupSnapshot.playlists.length,
+      productions: serverBackupSnapshot.productions.length,
+      programacion: serverBackupSnapshot.programacion.length,
+    },
+    downloadUrl: `${base}/api/backup/download`,
+    shareUrl: `${base}/?listen=1`,
+  });
+});
+
+app.get('/api/backup/download', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="basa_network_backup.json"');
+  res.send(JSON.stringify(serverBackupSnapshot, null, 2));
+});
+
+app.post('/api/backup/sync-github', async (req: Request, res: Response) => {
+  const token = (process.env.GITHUB_TOKEN || '').trim();
+  const repoFromBody = sanitizeText(req.body?.repo, 120);
+  const repo = (repoFromBody || devInfraState.githubRepo || process.env.GITHUB_REPO || '').trim();
+
+  if (!token) {
+    res.status(400).json({
+      error: 'Configura GITHUB_TOKEN y GITHUB_REPO en Secrets para replicar tu copia de seguridad gratis en GitHub.',
+    });
+    return;
+  }
+  if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+    res.status(400).json({
+      error: 'Usa un repositorio válido propietario/repositorio.',
+    });
+    return;
+  }
+
+  const catalogMd = `# BASA Radio AI Studio · Catálogo & Respaldo Online
+
+- Última sincronización: ${new Date(serverBackupSnapshot.createdAtMs).toISOString()}
+- Checksum: \`${serverBackupSnapshot.checksum}\`
+- Pistas musicales: ${serverBackupSnapshot.tracks.length}
+- Canciones IA: ${serverBackupSnapshot.aiSongs.length}
+- Series, Videos y Películas 5K: ${serverBackupSnapshot.productions.length}
+- Listas de reproducción: ${serverBackupSnapshot.playlists.length}
+`;
+
+  try {
+    const r1 = await commitFileToGitHub({
+      token,
+      repo,
+      filePath: 'backups/basa_network_backup.json',
+      content: JSON.stringify(serverBackupSnapshot, null, 2),
+      message: `backup: autonomous BASA multi-cloud snapshot (${serverBackupSnapshot.checksum})`,
+    });
+    const r2 = await commitFileToGitHub({
+      token,
+      repo,
+      filePath: 'backups/CREATIVE_CATALOG.md',
+      content: catalogMd,
+      message: `docs: update BASA creative catalog index (${serverBackupSnapshot.checksum})`,
+    });
+
+    devInfraState.lastBackupAtMs = Date.now();
+    res.json({
+      ok: true,
+      repo,
+      files: [r1, r2],
+      rawDownloadUrl: `https://raw.githubusercontent.com/${repo}/${devInfraState.githubBranch}/backups/basa_network_backup.json`,
+      catalogUrl: `https://github.com/${repo}/blob/${devInfraState.githubBranch}/backups/CREATIVE_CATALOG.md`,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'No se pudo replicar el respaldo en GitHub.',
+    });
+  }
+});
+
+app.post('/api/ai/enterprise-trend-creator', async (req: Request, res: Response) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+    });
+    return;
+  }
+
+  const focus =
+    sanitizeText(req.body?.focus, 300) ||
+    'tendencias virales audiovisuales, música global, streaming 5K, YouTube, TikTok e inteligencia artificial';
+  const language = sanitizeText(req.body?.language, 40) || 'Español';
+
+  try {
+    const prompt = `Investiga las tendencias actuales en internet sobre: "${focus}".
+Actúa como Director de Estrategia Digital y Productor Ejecutivo de BASA Radio AI Studio (Suite Enterprise) usando modelos gratuitos.
+Devuelve EXCLUSIVAMENTE un objeto JSON válido dentro de \`\`\`json ... \`\`\` con esta estructura exacta:
+\`\`\`json
+{
+  "trendHeadline": "Titular de la tendencia global más potente de hoy",
+  "marketOpportunity": "Por qué esta tendencia genera alto valor y cómo capitalizarla hoy en 2 frases",
+  "musicBlueprint": {
+    "title": "Título atractivo de canción original inspirada en la tendencia",
+    "artist": "BASA Enterprise AI",
+    "genre": "Género ideal (ej. Pop Urbano Global, Synthwave, Afrobeats, Salsa Fusión)",
+    "bpm": 112,
+    "musicalKey": "Am",
+    "mood": "Energético y viral",
+    "drumStyle": "pop",
+    "sunoPrompt": "Prompt musical en inglés de 180-320 caracteres",
+    "lyrics": "Letra completa (Verso 1, Estribillo, Verso 2, Puente, Estribillo) en ${language}",
+    "vocalHookText": "Estribillo corto de 2 líneas para cantar",
+    "vocalStyle": "Dynamic modern radio vocalist",
+    "youtubeTitle": "Título SEO para YouTube",
+    "youtubeDescription": "Descripción lista para YouTube",
+    "youtubeTags": ["BASA", "Tendencias", "MusicaIA"],
+    "socialCaption": "Caption listo para TikTok e Instagram",
+    "chordProgression": [[57,60,64,67],[53,57,60,64],[55,59,62,67],[52,55,59,64]],
+    "bassNotes": [45,45,41,41,43,43,40,40],
+    "melodyNotes": [69,72,76,74,72,69,67,69,72,76,79,76,74,72,71,69]
+  },
+  "cinemaConcept": {
+    "title": "Título de serie o película 5K basada en la tendencia",
+    "format": "series",
+    "logline": "Logline impactante de 1 frase estilo Netflix",
+    "promptInput": "Sinopsis base detallada lista para producir guion y escenas 5K",
+    "genre": "Drama / Documental / Sci-Fi"
+  },
+  "distributionHooks": {
+    "youtubeTitle": "Título principal optimizado para estreno YouTube",
+    "tiktokHook": "Gancho hablado de primeros 3 segundos para TikTok/Reels",
+    "instagramCaption": "Copy completo con llamado a compartir",
+    "viralTags": ["#Tendencias2026", "#BASARadio", "#MusicaIA", "#Streaming5K", "#ContenidoViral"]
+  },
+  "enterpriseUpgrades": [
+    "Mejora técnica 1 para escalar rendimiento, CDN y retención",
+    "Mejora técnica 2 de automatización y distribución multiplataforma",
+    "Mejora técnica 3 de respaldo redundante y calidad 5K",
+    "Mejora técnica 4 de analítica y monetización orgánica"
+  ]
+}
+\`\`\`
+drumStyle debe ser exactamente uno de: reggaeton, trap, house, lofi, pop, rock, afrobeat, synthwave.
+cinemaConcept.format debe ser exactamente uno de: series, movie, video.`;
+
+    let response: GenerateContentResult;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+    } catch {
+      // Fallback to resilient free-tier generation if Google Search grounding hits rate/quota limits
+      response = await generateContentResilient(
+        ai,
+        {
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        },
+        ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+      );
+    }
+
+    const rawText = response.text || '';
+    const jsonMatch =
+      rawText.match(/```json\s*([\s\S]*?)\s*```/) ||
+      rawText.match(/(\{[\s\S]*\})/);
+
+    if (!jsonMatch) {
+      throw new Error('No se pudo extraer el paquete JSON de tendencias Enterprise.');
+    }
+
+    const parsed = JSON.parse(jsonMatch[1]) as Record<string, unknown>;
+    const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const sources = groundingChunks
+      .map((c: { web?: { uri?: string; title?: string } }) => c.web)
+      .filter((w): w is { uri: string; title?: string } => Boolean(w?.uri))
+      .slice(0, 6)
+      .map((w) => ({
+        title: w.title || w.uri,
+        uri: w.uri,
+      }));
+
+    res.json({
+      ...parsed,
+      sources,
+      createdAtMs: Date.now(),
+    });
+  } catch (err) {
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'No se pudo ejecutar el generador autónomo de tendencias Enterprise.'
     );
     res.status(httpStatus).json({ error: message });
   }

@@ -22,6 +22,7 @@ import {
   Cpu,
   Smartphone,
   ShieldCheck,
+  Rocket,
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
@@ -96,6 +97,7 @@ import { StreamsView } from './components/StreamsView';
 import { EqualizerSettingsView } from './components/EqualizerSettingsView';
 import { YouTubePlaylistPremiereModal } from './components/YouTubePlaylistPremiereModal';
 import { SelfHealMonitorView } from './components/SelfHealMonitorView';
+import { EnterpriseDevOpsView } from './components/EnterpriseDevOpsView';
 import { runAutonomousSystemAudit } from './utils/selfHealEngine';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -105,6 +107,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'cinema-vault', label: 'Cine y Series 5K HD', icon: Film },
   { id: 'master-control', label: 'Control Master & Streamlit', icon: Cpu },
   { id: 'self-heal', label: 'Auto-Reparación IA 5s', icon: ShieldCheck },
+  { id: 'enterprise-dev', label: 'Suite DevOps & Nube', icon: Rocket },
   { id: 'library', label: 'Mi Música', icon: Music },
   { id: 'playlists', label: 'Programas y Listas', icon: ListMusic },
   { id: 'streams', label: 'Emisoras Online', icon: Globe },
@@ -114,6 +117,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
 export default function App() {
   const [activeView, setActiveView] = useState<NavSection>('studio');
   const [creativeEngineMode, setCreativeEngineMode] = useState<CreationEngineMode>('song');
+  const [creativePromptSeed, setCreativePromptSeed] = useState<{ text: string; key: number } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -994,6 +998,13 @@ export default function App() {
     setMobileNavOpen(false);
   }, []);
 
+  const handleOpenCinemaIdea = useCallback((format: 'music' | 'video' | 'series' | 'movie', promptInput: string) => {
+    setCreativeEngineMode(format);
+    setCreativePromptSeed({ text: promptInput, key: Date.now() });
+    setActiveView('creative-studio');
+    setMobileNavOpen(false);
+  }, []);
+
   // Global window drag-and-drop for effortless music upload from anywhere
   const handleWindowDragOver = (e: React.DragEvent) => {
     if (e.dataTransfer.types.includes('Files')) {
@@ -1345,6 +1356,7 @@ export default function App() {
                   authLoading={authLoading}
                   userProductions={userProductions}
                   initialMode={creativeEngineMode}
+                  initialPromptSeed={creativePromptSeed}
                   onSignIn={handleSignIn}
                   onCreateProduction={handleCreateProduction}
                   onUpdateProduction={handleUpdateProductionMetadata}
@@ -1475,6 +1487,20 @@ export default function App() {
                   onToggleAutoMonitor={() => setAutoMonitorEnabled((v) => !v)}
                   onRunScanNow={runSelfHealScan}
                   onLogAiEvent={handleLogAiRepairEvent}
+                />
+              )}
+
+              {activeView === 'enterprise-dev' && (
+                <EnterpriseDevOpsView
+                  tracks={tracks}
+                  aiSongs={aiSongs}
+                  playlists={playlists}
+                  userProductions={userProductions}
+                  stationName={config.stationName}
+                  onSaveAiSong={handleSaveAiSong}
+                  onPublishToRadio={handlePublishAiSongToRadio}
+                  onOpenCinemaIdea={handleOpenCinemaIdea}
+                  onNavigateSection={(sec) => setActiveView(sec)}
                 />
               )}
             </>

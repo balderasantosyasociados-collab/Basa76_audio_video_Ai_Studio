@@ -57,6 +57,7 @@ interface CreativeStudioViewProps {
   authLoading: boolean;
   userProductions: CreativeProduction[];
   initialMode?: CreationEngineMode;
+  initialPromptSeed?: { text: string; key: number } | null;
   onSignIn: () => Promise<void>;
   onCreateProduction: (
     draft: Omit<
@@ -222,6 +223,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   authLoading,
   userProductions,
   initialMode,
+  initialPromptSeed,
   onSignIn,
   onCreateProduction,
   onUpdateProduction,
@@ -281,6 +283,12 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
       setMode(initialMode);
     }
   }, [initialMode]);
+
+  useEffect(() => {
+    if (initialPromptSeed?.text) {
+      setPromptInput(initialPromptSeed.text);
+    }
+  }, [initialPromptSeed]);
 
   useEffect(() => {
     return () => {

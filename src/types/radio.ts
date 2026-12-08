@@ -8,7 +8,8 @@ export type NavSection =
   | 'playlists'
   | 'streams'
   | 'equalizer'
-  | 'self-heal';
+  | 'self-heal'
+  | 'enterprise-dev';
 
 export interface Track {
   id: string;
@@ -381,6 +382,45 @@ export interface AiSelfHealAnalysis {
   analyzedAtMs: number;
   modelUsed: string;
 }
+
+export interface DevInfraStatus {
+  githubRepo: string;
+  githubBranch: string;
+  renderServiceName: string;
+  renderServiceUrl: string;
+  streamlitAppUrl: string;
+  backendPublicUrl: string;
+  githubTokenConfigured: boolean;
+  renderHookConfigured: boolean;
+  backupWebhookConfigured: boolean;
+  geminiConfigured: boolean;
+  lastBackupAtMs: number | null;
+  lastDeployAtMs: number | null;
+  backupNodesCount: number;
+}
+
+export interface EnterpriseTrendPackage {
+  trendHeadline: string;
+  marketOpportunity: string;
+  sources: AiTrendSource[];
+  musicBlueprint: AiSongBlueprint;
+  cinemaConcept: {
+    title: string;
+    format: ProductionFormat;
+    logline: string;
+    promptInput: string;
+    genre: string;
+  };
+  distributionHooks: {
+    youtubeTitle: string;
+    tiktokHook: string;
+    instagramCaption: string;
+    viralTags: string[];
+  };
+  enterpriseUpgrades: string[];
+  createdAtMs: number;
+}
+
 
 
 
