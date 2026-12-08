@@ -10,6 +10,8 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 
+let cachedTtsClient: { key: string; client: GoogleGenAI } | null = null;
+
 function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -23,6 +25,27 @@ function getAiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+function getTtsClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  if (cachedTtsClient && cachedTtsClient.key === apiKey) {
+    return cachedTtsClient.client;
+  }
+  const client = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  cachedTtsClient = { key: apiKey, client };
+  return client;
 }
 
 function sanitizeText(val: unknown, maxLen = 600): string {
@@ -88,9 +111,9 @@ function extractGeminiErrorDetails(
         'Límite temporal de peticiones alcanzado (429). Intenta nuevamente en unos momentos o revisa tu plan en Settings > Secrets.',
     };
   }
-  if (code === 403 || code === 400 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+  if (code === 403 || code === 401 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
     return {
-      httpStatus: code || 400,
+      httpStatus: code || 403,
       message:
         'Verifica tu clave de Gemini en el panel Settings > Secrets de AI Studio.',
     };
@@ -145,7 +168,8 @@ async function generateTtsResilient(
   ai: GoogleGenAI,
   params: Omit<GenerateContentParams, 'model'>
 ): Promise<GenerateContentResult> {
-  return generateContentResilient(ai, params, [
+  const ttsClient = getTtsClient() || ai;
+  return generateContentResilient(ttsClient, params, [
     'gemini-3.8-flash-lite-tts',
     'gemini-3.8-flash-tts',
   ]);
@@ -1439,6 +1463,23 @@ function resolveBackendBase(req: Request): string {
   return rawBase.replace(/"/g, '').replace(/\/+$/, '');
 }
 
+function resolvePublicStreamlitBackend(req: Request): string {
+  const configuredRender = devInfraState.renderServiceUrl?.trim();
+  if (configuredRender) return configuredRender.replace(/\/+$/, '');
+  const configuredPublic = devInfraState.backendPublicUrl?.trim();
+  if (configuredPublic && !configuredPublic.includes('ais-dev-')) {
+    return configuredPublic.replace(/\/+$/, '');
+  }
+  if (process.env.SHARED_APP_URL && process.env.SHARED_APP_URL !== 'MY_APP_URL') {
+    return process.env.SHARED_APP_URL.replace(/"/g, '').replace(/\/+$/, '');
+  }
+  const base = resolveBackendBase(req);
+  if (base.includes('https://ais-dev-')) {
+    return base.replace('https://ais-dev-', 'https://ais-pre-');
+  }
+  return base;
+}
+
 function buildConfigToml(): string {
   return `[theme]
 base = "dark"
@@ -1462,105 +1503,312 @@ requests>=2.31.0
 }
 
 function buildPythonEngine(backendBase: string): string {
-  return `import os
+  return `import base64
+import json
+import os
+import re
 import time
 from typing import Any, Dict, List, Optional
 import requests
 
 
-class BasaAutonomousEngine:
-    """Motor autónomo Python para conectar Streamlit en tiempo real con BASA Radio & AI Studio."""
+DEFAULT_PUBLIC_BACKEND = "${backendBase}"
 
-    def __init__(self, backend_url: Optional[str] = None, timeout: int = 25) -> None:
-        raw = backend_url or os.getenv("BACKEND", "${backendBase}")
-        self.backend = raw.strip().rstrip("/")
+FULL_MENU_ITEMS = [
+    "Estudio en Vivo",
+    "IA Musical Autónoma",
+    "Crear Espacio",
+    "Cine y Series 5K HD",
+    "Control Master & Streamlit",
+    "Auto-Reparación IA 5s",
+    "Suite DevOps & Nube",
+    "Mi Música",
+    "Programas y Listas",
+    "Emisoras Online",
+    "Ecualizador y Ajustes",
+]
+
+WORLD_GENRES = [
+    "Reggaetón Melódico",
+    "Salsa Brava",
+    "Bachata Urbana",
+    "Merengue Típico",
+    "Cumbia / Tropical",
+    "Pop Urbano / Global",
+    "Afrobeats",
+    "Synthwave Nocturno",
+    "Orquestal Cinematográfico",
+    "Gospel Contemporáneo",
+    "K-Pop",
+    "House Electrónico",
+    "Jazz / Nu-Jazz",
+]
+
+
+class BasaAutonomousEngine:
+    """Motor autónomo Python SSL-safe para Streamlit con respaldo directo a Gemini API."""
+
+    def __init__(
+        self,
+        backend_url: Optional[str] = None,
+        gemini_api_key: Optional[str] = None,
+        timeout: int = 25,
+    ) -> None:
+        raw = backend_url or os.getenv("BACKEND") or DEFAULT_PUBLIC_BACKEND
+        raw = str(raw).strip().rstrip("/")
+        if not raw or "TU_BACKEND" in raw:
+            raw = DEFAULT_PUBLIC_BACKEND
+        self.backend = raw
+        self.gemini_api_key = (gemini_api_key or os.getenv("GEMINI_API_KEY") or "").strip()
         self.timeout = timeout
+        self.last_error: Optional[str] = None
+        self.backend_online: bool = False
+
+    def _safe_request(
+        self,
+        method: str,
+        path: str,
+        payload: Optional[Dict[str, Any]] = None,
+        timeout: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        url = f"{self.backend}{path}"
+        try:
+            resp = requests.request(
+                method=method,
+                url=url,
+                json=payload,
+                timeout=timeout or self.timeout,
+            )
+            if resp.status_code >= 400:
+                try:
+                    err_json = resp.json()
+                    self.last_error = err_json.get("error") or f"HTTP {resp.status_code}"
+                except Exception:
+                    self.last_error = f"HTTP {resp.status_code}"
+                return None
+            self.backend_online = True
+            self.last_error = None
+            return resp.json()
+        except requests.exceptions.SSLError:
+            self.backend_online = False
+            self.last_error = (
+                "El dominio configurado en BACKEND no tiene certificado SSL válido. "
+                "Usa tu URL pública de Render o AI Studio en Streamlit Secrets (BACKEND) "
+                "o activa el modo autónomo con GEMINI_API_KEY."
+            )
+            return None
+        except requests.exceptions.RequestException as err:
+            self.backend_online = False
+            self.last_error = f"Conexión en espera con backend ({err.__class__.__name__})."
+            return None
+        except ValueError:
+            self.backend_online = False
+            self.last_error = "Respuesta no JSON del backend (puede estar iniciando o protegido)."
+            return None
+
+    def _gemini_direct_text(self, prompt: str, expect_json: bool = False) -> Optional[Any]:
+        if not self.gemini_api_key or self.gemini_api_key == "MY_GEMINI_API_KEY":
+            return None
+        for model in ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.gemini_api_key}"
+            try:
+                resp = requests.post(
+                    url,
+                    json={"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
+                    timeout=30,
+                )
+                if not resp.ok:
+                    continue
+                data = resp.json()
+                text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                )
+                if not expect_json:
+                    return text
+                m = re.search(r"\`\`\`json\\s*([\\s\\S]*?)\\s*\`\`\`", text) or re.search(r"(\\{[\\s\\S]*\\})", text)
+                if m:
+                    return json.loads(m.group(1))
+            except Exception:
+                continue
+        return None
+
+    def _gemini_direct_tts(self, texto: str, voice_name: str = "Kore") -> Optional[bytes]:
+        if not self.gemini_api_key or self.gemini_api_key == "MY_GEMINI_API_KEY":
+            return None
+        for model in ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.gemini_api_key}"
+            body = {
+                "contents": [{"role": "user", "parts": [{"text": texto}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}
+                    },
+                },
+            }
+            try:
+                resp = requests.post(url, json=body, timeout=30)
+                if not resp.ok:
+                    continue
+                data = resp.json()
+                b64 = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("inlineData", {})
+                    .get("data")
+                )
+                if b64:
+                    return base64.b64decode(b64)
+            except Exception:
+                continue
+        return None
 
     def ping(self, app_url: str = "https://basa76-audio-video-ai-studio.streamlit.app/") -> Dict[str, Any]:
-        try:
-            r = requests.post(
-                f"{self.backend}/api/streamlit/ping",
-                json={"source": "streamlit-autonomous-engine", "appUrl": app_url},
-                timeout=5,
-            )
-            return r.json() if r.ok else {"ok": False}
-        except Exception as err:
-            return {"ok": False, "error": str(err)}
+        res = self._safe_request(
+            "POST",
+            "/api/streamlit/ping",
+            {"source": "streamlit-autonomous-engine", "appUrl": app_url},
+            timeout=6,
+        )
+        return res if res is not None else {"ok": False, "error": self.last_error}
 
     def fetch_manifest(self) -> Dict[str, Any]:
-        try:
-            r = requests.get(f"{self.backend}/api/streamlit/live-manifest", timeout=8)
-            if r.ok:
-                return r.json()
-        except Exception:
-            pass
+        res = self._safe_request("GET", "/api/streamlit/live-manifest", timeout=7)
+        if res and isinstance(res, dict):
+            res.setdefault("menus", FULL_MENU_ITEMS)
+            res.setdefault("genres", WORLD_GENRES)
+            return res
         return {
-            "version": "1.0.0",
-            "stationName": "BASA Radio Dual-Band IA",
-            "menus": [
-                "Estudio en Vivo",
-                "IA Musical Autónoma",
-                "Crear Espacio",
-                "Cine y Series 5K HD",
-                "Control Master & Streamlit",
-                "Mi Música",
-                "Programas y Listas",
-                "Emisoras Online",
-                "Ecualizador y Ajustes",
-            ],
-            "genres": ["Reggaetón Melódico", "Salsa Brava", "Afrobeats", "Bachata Urbana", "K-Pop", "Synthwave"],
+            "version": "2.2.0",
+            "stationName": "BASA Radio AI Studio",
+            "menus": FULL_MENU_ITEMS,
+            "genres": WORLD_GENRES,
+            "dualBand": {
+                "bandA": {"title": "Estrenos IA en Vivo", "artist": "BASA Auto-DJ", "genre": "Global Mix", "isPlaying": True},
+                "bandB": {"title": "Vault Música & Cine 5K", "artist": "Modo Aleatorio 24/7", "genre": "Cine & Hits", "isPlaying": True},
+            },
         }
 
     def fetch_streaming_state(self) -> Dict[str, Any]:
-        r = requests.get(f"{self.backend}/streaming", timeout=8)
-        r.raise_for_status()
-        return r.json()
+        res = self._safe_request("GET", "/streaming", timeout=7)
+        if res is not None:
+            return res
+        return {
+            "status": "AUTÓNOMO" if self.gemini_api_key else "EN ESPERA",
+            "stationName": "BASA Radio AI Studio",
+            "dualBand": {
+                "bandA": {"title": "Banda A · Estrenos IA", "artist": "BASA Studio", "genre": "Global Mix", "isPlaying": True},
+                "bandB": {"title": "Banda B · Catálogo Aleatorio", "artist": "BASA Vault 5K", "genre": "Multigénero", "isPlaying": True},
+            },
+            "autoAiActive": bool(self.gemini_api_key),
+            "streamlitConnected": True,
+            "totalPlaylistTracks": 0,
+        }
 
     def fetch_playlist(self) -> List[Dict[str, Any]]:
-        r = requests.get(f"{self.backend}/playlist", timeout=8)
-        r.raise_for_status()
-        return r.json()
+        res = self._safe_request("GET", "/playlist", timeout=7)
+        return res if isinstance(res, list) else []
 
     def fetch_programacion(self) -> List[Dict[str, Any]]:
-        r = requests.get(f"{self.backend}/programacion", timeout=8)
-        r.raise_for_status()
-        return r.json()
+        res = self._safe_request("GET", "/programacion", timeout=7)
+        if isinstance(res, list) and res:
+            return res
+        return [
+            {
+                "id": "slot-1",
+                "timeRange": "00:00 - 06:00",
+                "showTitle": "Madrugada IA Sin Pausa",
+                "band": "Dual-Band Simultáneo",
+                "genreFocus": "Synthwave · Lo-Fi · Baladas",
+                "hostMode": "Locutor IA Automático",
+                "active": True,
+            },
+            {
+                "id": "slot-2",
+                "timeRange": "06:00 - 12:00",
+                "showTitle": "Estrenos Mundiales & Tendencias",
+                "band": "Band A · Estrenos",
+                "genreFocus": "Pop Urbano · Salsa · Afrobeats",
+                "hostMode": "Director Master IA",
+                "active": True,
+            },
+        ]
 
     def add_track(self, titulo: str, artista: str, genero: str, banda: str, url: str) -> Dict[str, Any]:
-        r = requests.post(
-            f"{self.backend}/playlist/agregar",
-            json={"titulo": titulo, "artista": artista, "genero": genero, "banda": banda, "url": url},
+        res = self._safe_request(
+            "POST",
+            "/playlist/agregar",
+            {"titulo": titulo, "artista": artista, "genero": genero, "banda": banda, "url": url},
             timeout=10,
         )
-        r.raise_for_status()
-        return r.json()
+        return res if res is not None else {"ok": False, "error": self.last_error or "Guardado localmente en sesión."}
 
     def generate_locutor(self, texto: str, voice_name: str = "Kore") -> Dict[str, Any]:
-        r = requests.post(
-            f"{self.backend}/locutor",
-            json={"texto": texto, "voiceName": voice_name},
-            timeout=self.timeout,
-        )
-        r.raise_for_status()
-        return r.json()
+        res = self._safe_request("POST", "/locutor", {"texto": texto, "voiceName": voice_name}, timeout=25)
+        if res and (res.get("audioBase64") or res.get("url")):
+            audio_bytes = None
+            if res.get("audioBase64"):
+                try:
+                    audio_bytes = base64.b64decode(res["audioBase64"])
+                except Exception:
+                    audio_bytes = None
+            return {
+                "ok": True,
+                "source": "backend",
+                "url": res.get("url"),
+                "audioBytes": audio_bytes,
+                "archivo": res.get("archivo", "locucion.wav"),
+            }
+        # Fallback directo con Gemini TTS si el backend no respondió o hubo SSLError
+        wav_bytes = self._gemini_direct_tts(texto, voice_name)
+        if wav_bytes:
+            return {
+                "ok": True,
+                "source": "gemini-direct",
+                "audioBytes": wav_bytes,
+                "archivo": "locucion_ia.wav",
+            }
+        return {
+            "ok": False,
+            "error": self.last_error
+            or "Configura BACKEND o GEMINI_API_KEY en App settings > Secrets de Streamlit Cloud para activar la voz IA.",
+        }
 
     def run_master_director(self, directive: str, catalog_summary: str = "") -> Dict[str, Any]:
-        r = requests.post(
-            f"{self.backend}/api/ai/master-director",
-            json={"directive": directive, "catalogSummary": catalog_summary},
-            timeout=self.timeout,
+        res = self._safe_request(
+            "POST",
+            "/api/ai/master-director",
+            {"directive": directive, "catalogSummary": catalog_summary},
+            timeout=25,
         )
-        r.raise_for_status()
-        return r.json()
+        if res is not None:
+            return res
+        direct = self._gemini_direct_text(
+            f"Actúa como Director Master de BASA Radio Dual-Band. Directriz: {directive}. "
+            "Responde solo en JSON: {\\"strategy\\": \\"...\\", \\"bandAFocus\\": \\"...\\", \\"bandBFocus\\": \\"...\\", \\"liveHostAnnouncement\\": \\"...\\"}",
+            expect_json=True,
+        )
+        return direct or {"error": self.last_error or "Configura GEMINI_API_KEY en Streamlit Secrets."}
 
     def compose_ai_music(self, prompt: str, genre: str = "", language: str = "Español") -> Dict[str, Any]:
-        r = requests.post(
-            f"{self.backend}/api/ai/compose",
-            json={"prompt": prompt, "genre": genre, "language": language},
-            timeout=self.timeout,
+        res = self._safe_request(
+            "POST",
+            "/api/ai/compose",
+            {"prompt": prompt, "genre": genre, "language": language},
+            timeout=25,
         )
-        r.raise_for_status()
-        return r.json()
+        if res is not None:
+            return res
+        direct = self._gemini_direct_text(
+            f"Compón una canción original en {language} del género {genre or 'Global'}. Idea: {prompt}. "
+            "Devuelve JSON con title, genre, bpm, musicalKey, lyrics, sunoPrompt, socialCaption.",
+            expect_json=True,
+        )
+        return direct or {"error": self.last_error or "Configura GEMINI_API_KEY en Streamlit Secrets."}
 
     def create_cinema_production(
         self,
@@ -1569,9 +1817,10 @@ class BasaAutonomousEngine:
         source_basis: str = "original",
         resolution: str = "5K",
     ) -> Dict[str, Any]:
-        r = requests.post(
-            f"{self.backend}/api/ai/create-production",
-            json={
+        res = self._safe_request(
+            "POST",
+            "/api/ai/create-production",
+            {
                 "promptInput": prompt_input,
                 "format": prod_format,
                 "sourceBasis": source_basis,
@@ -1579,60 +1828,101 @@ class BasaAutonomousEngine:
             },
             timeout=45,
         )
-        r.raise_for_status()
-        return r.json()
+        if res is not None:
+            return res
+        direct = self._gemini_direct_text(
+            f"Crea una producción {prod_format} en resolución {resolution} ({source_basis}) basada en: {prompt_input}. "
+            "Devuelve JSON con title, genre, logline, synopsis, soundtrackPrompt, scenes.",
+            expect_json=True,
+        )
+        return direct or {"error": self.last_error or "Configura GEMINI_API_KEY en Streamlit Secrets."}
 
-    def generate_monetization_plan(
-        self,
-        work_title: str,
-        work_format: str = "Música / Video / Serie 5K",
-        genre: str = "Global Mix",
-        goal: str = "Monetización Total Multi-Red",
-        context: str = "",
-    ) -> Dict[str, Any]:
-        r = requests.post(
-            f"{self.backend}/api/ai/monetization-campaign",
-            json={
-                "workTitle": work_title,
-                "workFormat": work_format,
-                "genre": genre,
-                "goal": goal,
-                "context": context or work_title,
-            },
+    def run_watchdog(self) -> Dict[str, Any]:
+        res = self._safe_request("GET", "/api/system/watchdog", timeout=8)
+        if res is not None:
+            return res
+        return {
+            "ok": True,
+            "mode": "streamlit-standalone",
+            "backendOnline": self.backend_online,
+            "geminiConfigured": bool(self.gemini_api_key),
+            "timestamp": int(time.time() * 1000),
+            "note": self.last_error or "Watchdog local activo.",
+        }
+
+    def run_enterprise_trend(self, focus: str) -> Dict[str, Any]:
+        res = self._safe_request(
+            "POST",
+            "/api/ai/enterprise-trend-creator",
+            {"focus": focus, "language": "Español"},
             timeout=35,
         )
-        r.raise_for_status()
-        return r.json()
+        if res is not None:
+            return res
+        direct = self._gemini_direct_text(
+            f"Analiza tendencias globales actuales sobre '{focus}' y devuelve JSON con trendHeadline, marketOpportunity, musicBlueprint, cinemaConcept, distributionHooks, enterpriseUpgrades.",
+            expect_json=True,
+        )
+        return direct or {"error": self.last_error or "Configura GEMINI_API_KEY en Streamlit Secrets."}
 
     def autonomous_cycle(self, directive: str = "Actualizar radio Dual-Band con tendencia global") -> Dict[str, Any]:
-        """Ejecuta un ciclo autónomo completo: ping + dirección master + locutor + sincronización."""
         self.ping()
         decision = self.run_master_director(directive)
-        host_script = decision.get("liveHostAnnouncement", "")
-        locutor_res = {}
+        host_script = decision.get("liveHostAnnouncement", "") if isinstance(decision, dict) else ""
+        locutor_res: Dict[str, Any] = {}
         if host_script:
-            try:
-                locutor_res = self.generate_locutor(host_script)
-            except Exception:
-                locutor_res = {}
+            locutor_res = self.generate_locutor(host_script)
         return {
             "timestamp": int(time.time()),
             "decision": decision,
-            "locutor": locutor_res,
+            "locutorOk": bool(locutor_res.get("ok")),
+            "audioBytes": locutor_res.get("audioBytes"),
         }
 `;
 }
 
 function buildStreamlitApp(backendBase: string): string {
-  return `import os
+  return `import json
+import os
+import sys
 import time
 import streamlit as st
 import streamlit.components.v1 as components
 
+_ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+for _cand in [os.path.dirname(__file__), _ROOT_DIR]:
+    if _cand and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
 try:
-    from basa_ai_engine import BasaAutonomousEngine
+    from basa_ai_engine import BasaAutonomousEngine, FULL_MENU_ITEMS, WORLD_GENRES
 except ImportError:
     BasaAutonomousEngine = None
+    FULL_MENU_ITEMS = [
+        "Estudio en Vivo",
+        "IA Musical Autónoma",
+        "Crear Espacio",
+        "Cine y Series 5K HD",
+        "Control Master & Streamlit",
+        "Auto-Reparación IA 5s",
+        "Suite DevOps & Nube",
+        "Mi Música",
+        "Programas y Listas",
+        "Emisoras Online",
+        "Ecualizador y Ajustes",
+    ]
+    WORLD_GENRES = ["Reggaetón Melódico", "Salsa Brava", "Pop Urbano / Global", "Afrobeats", "Synthwave Nocturno"]
+
+
+def _read_secret(name: str, default: str = "") -> str:
+    try:
+        val = st.secrets.get(name, "")
+        if val:
+            return str(val).strip()
+    except Exception:
+        pass
+    return os.getenv(name, default).strip()
+
 
 st.set_page_config(
     page_title="BASA Radio — Emisora Online & Estudio IA 5K",
@@ -1641,9 +1931,12 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-BACKEND = os.getenv("BACKEND", "${backendBase}").rstrip("/")
+BACKEND = (_read_secret("BACKEND", "${backendBase}")).rstrip("/")
+if not BACKEND or "TU_BACKEND" in BACKEND:
+    BACKEND = "${backendBase}"
+GEMINI_KEY = _read_secret("GEMINI_API_KEY", "")
 
-# Tema oscuro idéntico al Estudio BASA Radio en AI Studio (#0B0E14 / #0F131C / #121722)
+# Tema idéntico al Estudio BASA Radio en AI Studio (#0B0E14 / #0F131C / #121722)
 st.markdown(
     """
     <style>
@@ -1658,12 +1951,27 @@ st.markdown(
       [data-testid="stHeader"] {
         background-color: #0B0E14 !important;
       }
+      .basa-hero {
+        background: linear-gradient(135deg, #161B28 0%, #0F131C 55%, #1E1320 100%);
+        border: 1px solid rgba(255,255,255,0.10);
+        border-radius: 14px;
+        padding: 22px 24px;
+        margin-bottom: 18px;
+      }
       .basa-card {
         background-color: #121722;
         border: 1px solid rgba(255,255,255,0.10);
         border-radius: 12px;
         padding: 18px;
         margin-bottom: 14px;
+      }
+      .basa-kicker {
+        font-size: 11px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #F59E0B;
+        font-weight: 700;
+        margin-bottom: 4px;
       }
       .stButton > button, .stDownloadButton > button {
         background-color: #E11D48 !important;
@@ -1677,143 +1985,196 @@ st.markdown(
         color: #F4F6F9 !important;
         border-color: rgba(255,255,255,0.14) !important;
       }
+      h1, h2, h3, h4, p, label, span {
+        color: #F4F6F9;
+      }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 if BasaAutonomousEngine is None:
-    st.error("Falta el archivo basa_ai_engine.py en tu repositorio junto a app.py.")
+    st.error("Falta basa_ai_engine.py junto a app.py en el repositorio.")
     st.stop()
 
-engine = BasaAutonomousEngine(BACKEND)
+engine = BasaAutonomousEngine(backend_url=BACKEND, gemini_api_key=GEMINI_KEY)
 engine.ping()
 manifest = engine.fetch_manifest()
+estado = engine.fetch_streaming_state()
 
-MENU_ITEMS = manifest.get("menus") or [
-    "Estudio en Vivo",
-    "IA Musical Autónoma",
-    "Crear Espacio",
-    "Cine y Series 5K HD",
-    "Control Master & Streamlit",
-    "Mi Música",
-    "Programas y Listas",
-    "Emisoras Online",
-    "Ecualizador y Ajustes",
-]
-GENRES = manifest.get("genres") or ["Reggaetón Melódico", "Salsa Brava", "Afrobeats", "K-Pop", "Synthwave"]
+MENU_ITEMS = manifest.get("menus") or FULL_MENU_ITEMS
+for required_item in FULL_MENU_ITEMS:
+    if required_item not in MENU_ITEMS:
+        MENU_ITEMS.append(required_item)
+GENRES = manifest.get("genres") or WORLD_GENRES
 
 with st.sidebar:
     st.markdown(f"## 🎙️ {manifest.get('stationName', 'BASA Radio')}")
-    st.caption(f"Motor Autónomo · v{manifest.get('version', '2.0')}")
+    st.caption("Emisora Dual-Band · Estudio IA 5K")
     view_mode = st.radio(
-        "Modo de Visualización",
-        ["Estudio Completo (Igual a AI Studio)", "Motor Autónomo Streamlit (IA + API)"],
+        "Modo de Operación",
+        ["Consola Completa Streamlit + IA", "Espejo Directo AI Studio (Web)"],
         index=0,
     )
     auto_refresh = st.checkbox("Auto-Sincronización cada 15s", value=False)
     st.divider()
-    active_menu = st.radio("Menú Principal", MENU_ITEMS, index=0)
+    active_menu = st.radio("Menú del Estudio", MENU_ITEMS, index=0)
     st.divider()
     if st.button("⚡ Ejecutar Ciclo Autónomo IA"):
         with st.spinner("Ejecutando Director Master IA y Locución..."):
             res = engine.autonomous_cycle()
             st.session_state["last_auto_cycle"] = res
-            st.success("Ciclo IA aplicado en vivo")
-    st.markdown(f"[Abrir Estudio en Pantalla Completa]({BACKEND})")
-    st.markdown(f"[Modo Auto IA / TV / Móvil]({BACKEND}/?listen=1)")
+            st.success("Ciclo IA completado")
+    st.markdown(f"[Abrir Estudio Web Completo ↗]({BACKEND})")
+    st.markdown(f"[Modo Auto / TV / Móvil (?listen=1) ↗]({BACKEND}/?listen=1)")
 
-if view_mode == "Estudio Completo (Igual a AI Studio)":
-    st.markdown(
-        f"""
-        <div class="basa-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-          <div>
-            <div style="font-size:12px;color:#F59E0B;font-weight:600;">CONEXIÓN EN VIVO · MANIFIESTO DINÁMICO + ESPEJO AI STUDIO</div>
-            <div style="font-size:18px;font-weight:700;color:#FFFFFF;">{manifest.get('stationName', 'BASA Radio')} — {active_menu}</div>
-          </div>
-          <a href="{BACKEND}" target="_blank" style="background:#E11D48;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-size:12px;font-weight:600;">
-            Abrir en Pestaña Nueva ↗
-          </a>
+# Portada Oficial BASA Radio AI Studio (idéntica en estética a AI Studio)
+st.markdown(
+    f"""
+    <div class="basa-hero">
+      <div class="basa-kicker">TRANSMISIÓN DUAL-BAND EN VIVO · SUITE ENTERPRISE IA 5K</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;">
+        <div>
+          <h1 style="margin:0;font-size:28px;font-weight:800;color:#FFFFFF;">
+            {manifest.get('stationName', 'BASA Radio AI Studio')} — {active_menu}
+          </h1>
+          <p style="margin:6px 0 0 0;font-size:13px;color:#94A3B8;">
+            Producción musical mundial, cine y series 5K, locución IA en español, auto-reparación cada 5s y red multi-nube online.
+          </p>
         </div>
-        """,
-        unsafe_allow_html=True,
+        <div style="display:flex;gap:10px;align-items:center;">
+          <span style="background:#0B0E14;border:1px solid rgba(16,185,129,0.45);color:#34D399;padding:6px 12px;border-radius:8px;font-size:12px;font-family:monospace;">
+            BACKEND: {"ONLINE" if engine.backend_online else ("IA DIRECTA" if GEMINI_KEY else "STANDBY")}
+          </span>
+        </div>
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+if engine.last_error and not engine.backend_online and not GEMINI_KEY:
+    st.info(
+        f"Modo local de Streamlit activo ({engine.last_error}). "
+        "Agrega BACKEND o GEMINI_API_KEY en App settings > Secrets para enlazar el audio y la IA en la nube."
     )
+
+if view_mode == "Espejo Directo AI Studio (Web)":
     components.iframe(BACKEND, height=880, scrolling=True)
 else:
-    st.markdown(f"### {active_menu} · Motor Autónomo Streamlit")
-    estado = {}
-    try:
-        estado = engine.fetch_streaming_state()
-    except Exception as err:
-        st.warning(f"Conectando con el estudio ({err})...")
+    dual = estado.get("dualBand", {})
+    band_a = dual.get("bandA", {})
+    band_b = dual.get("bandB", {})
 
-    col1, col2 = st.columns(2)
-    with col1:
-        band_a = estado.get("dualBand", {}).get("bandA", {})
+    c1, c2, c3 = st.columns(3)
+    with c1:
         st.markdown('<div class="basa-card">', unsafe_allow_html=True)
-        st.markdown("**BANDA A · Estrenos y Nuevo Producido**")
-        st.write(band_a.get("title", "En espera"))
+        st.markdown('<div class="basa-kicker">BANDA A · ESTRENOS EN VIVO</div>', unsafe_allow_html=True)
+        st.subheader(band_a.get("title", "Estrenos IA en Vivo"))
         st.caption(f"{band_a.get('artist', 'BASA Auto-DJ')} · {band_a.get('genre', 'Global Mix')}")
         st.markdown("</div>", unsafe_allow_html=True)
-    with col2:
-        band_b = estado.get("dualBand", {}).get("bandB", {})
+    with c2:
         st.markdown('<div class="basa-card">', unsafe_allow_html=True)
-        st.markdown("**BANDA B · Archivo Aleatorio (Temas y Cine 5K)**")
-        st.write(band_b.get("title", "Archivo Aleatorio 24/7"))
-        st.caption(f"{band_b.get('artist', 'Vault Música & Cine')} · {band_b.get('genre', 'Aleatorio')}")
+        st.markdown('<div class="basa-kicker">BANDA B · ARCHIVO ALEATORIO 24/7</div>', unsafe_allow_html=True)
+        st.subheader(band_b.get("title", "Catálogo Temas y Cine 5K"))
+        st.caption(f"{band_b.get('artist', 'BASA Vault')} · {band_b.get('genre', 'Aleatorio')}")
+        st.markdown("</div>", unsafe_allow_html=True)
+    with c3:
+        st.markdown('<div class="basa-card">', unsafe_allow_html=True)
+        st.markdown('<div class="basa-kicker">MOTOR IA & MULTI-NUBE</div>', unsafe_allow_html=True)
+        st.subheader("Operación Autónoma 100%")
+        st.caption(f"Pistas en línea: {estado.get('totalPlaylistTracks', 0)} · Motor Gemini {'Activo' if GEMINI_KEY or engine.backend_online else 'Configurar Secrets'}")
         st.markdown("</div>", unsafe_allow_html=True)
 
-    if "last_auto_cycle" in st.session_state:
-        with st.expander("Último Ciclo Autónomo IA Ejecutado", expanded=False):
-            st.json(st.session_state["last_auto_cycle"])
-
-    if active_menu in ["Estudio en Vivo", "Control Master & Streamlit"]:
-        st.subheader("Locutor IA en Vivo")
-        texto = st.text_area(
-            "Guion para locución",
-            "Estás escuchando BASA Radio Dual-Band en vivo para todo el mundo.",
-        )
-        if st.button("Generar y Emitir Locución IA"):
-            data = engine.generate_locutor(texto)
-            if data.get("url"):
-                st.success("Locución generada al aire")
-                st.audio(f"{BACKEND}{data['url']}")
-
-        st.subheader("Director Master IA")
-        directiva = st.text_input("Directriz global", "Alternar música mundial, estrenos en Banda A y cine 5K en Banda B.")
-        if st.button("Ejecutar Dirección Master IA"):
-            st.json(engine.run_master_director(directiva))
+    if active_menu == "Estudio en Vivo":
+        col_left, col_right = st.columns([3, 2])
+        with col_left:
+            st.subheader("🎙️ Locutor Automático IA en Vivo")
+            texto = st.text_area(
+                "Texto para locución",
+                "Gracias por tu compañía. Soy Licenciado Pedro Baldera quien te acompaña en BASA Radio para alegrar tu día.",
+                height=110,
+            )
+            voz = st.selectbox("Voz del Locutor IA", ["Kore", "Charon", "Puck", "Fenrir", "Zephyr"], index=0)
+            if st.button("Generar y Emitir Locución IA"):
+                with st.spinner("Sintetizando voz de estudio..."):
+                    res = engine.generate_locutor(texto, voz)
+                    if res.get("ok"):
+                        st.success(f"Locución generada correctamente ({res.get('source')}).")
+                        if res.get("audioBytes"):
+                            st.audio(res["audioBytes"], format="audio/wav")
+                        elif res.get("url"):
+                            st.audio(f"{BACKEND}{res['url']}")
+                    else:
+                        st.warning(res.get("error", "No se pudo generar el audio de locución."))
+        with col_right:
+            st.subheader("🎛️ Control Rápido Dual-Band")
+            st.write("Sincroniza mensajes en vivo, alterna entre Banda A (Estrenos) y Banda B (Archivo Aleatorio) y revisa la transmisión global.")
+            if st.button("Actualizar Estado del Streaming"):
+                st.json(engine.fetch_streaming_state())
 
     elif active_menu == "IA Musical Autónoma":
-        st.subheader("Crear Tema Musical IA con Prompt")
-        prompt = st.text_area("Describe la canción o tendencia", "Reggaetón melódico futurista sobre noches de radio digital")
-        genero = st.selectbox("Género Mundial", GENRES)
-        if st.button("Componer Tema y Letra IA"):
-            st.json(engine.compose_ai_music(prompt, genero, "Español"))
+        st.subheader("🎵 Compositor Musical IA Multigénero")
+        prompt = st.text_area("Describe el tema, historia o tendencia", "Una canción vibrante sobre transformar sueños en realidad desde cero.")
+        genero = st.selectbox("Género Musical Mundial", GENRES)
+        idioma = st.selectbox("Idioma", ["Español", "Inglés", "Bilingüe ES/EN", "Portugués", "Francés"])
+        if st.button("Componer Letra y Blueprint Musical IA"):
+            with st.spinner("Componiendo canción completa..."):
+                st.json(engine.compose_ai_music(prompt, genero, idioma))
 
     elif active_menu in ["Crear Espacio", "Cine y Series 5K HD"]:
-        st.subheader("Crear Música, Video, Serie o Película 5K")
-        idea = st.text_area("Escribe una palabra, oración o tema completo")
-        formato = st.selectbox("Formato", ["series", "movie", "video", "music"])
-        if st.button("Generar Producción 5K"):
-            st.json(engine.create_cinema_production(idea, formato, "original", "5K"))
+        st.subheader("🎬 Estudio de Cine, Series, Videos y Música 5K")
+        idea = st.text_area("Escribe tu idea, historia o guion", "Historia de superación de albañil a orador e instructor financiero.")
+        formato = st.selectbox("Formato", ["movie", "series", "video", "music"])
+        origen = st.selectbox("Base Narrativa", ["original", "real_history", "myth"])
+        if st.button("Producir Obra 5K con IA"):
+            with st.spinner("Generando guion, escenas 5K y banda sonora..."):
+                st.json(engine.create_cinema_production(idea, formato, origen, "5K"))
+
+    elif active_menu == "Control Master & Streamlit":
+        st.subheader("🧠 Director Master IA & Sincronización Streamlit")
+        directiva = st.text_input("Directriz global para toda la emisora", "Priorizar estrenos en Banda A y alternar clásicos y cine 5K en Banda B.")
+        if st.button("Ejecutar Dirección Master IA"):
+            with st.spinner("Analizando catálogo y estrategia..."):
+                st.json(engine.run_master_director(directiva))
+
+    elif active_menu == "Auto-Reparación IA 5s":
+        st.subheader("🛡️ Motor Autónomo de Vigilancia y Auto-Reparación")
+        if st.button("Ejecutar Auditoría Watchdog Ahora"):
+            st.json(engine.run_watchdog())
+
+    elif active_menu == "Suite DevOps & Nube":
+        st.subheader("☁️ Red Multi-Nube Gratuita, Tendencias Enterprise y Despliegue")
+        focus = st.text_input("Nicho de tendencia global", "tendencias virales de música global y cine 5K")
+        if st.button("Analizar Tendencias Enterprise y Crear Paquete"):
+            with st.spinner("Investigando tendencias..."):
+                st.json(engine.run_enterprise_trend(focus))
+        payload = json.dumps({"stationName": manifest.get("stationName"), "playlist": engine.fetch_playlist(), "programacion": engine.fetch_programacion()}, indent=2, ensure_ascii=False)
+        st.download_button("Descargar Respaldo Multi-Nube (.JSON)", data=payload, file_name="basa_streamlit_backup.json", mime="application/json")
 
     elif active_menu in ["Mi Música", "Programas y Listas", "Emisoras Online", "Ecualizador y Ajustes"]:
-        st.subheader("Playlist Activa, Programación 24/7 y Monetización Multi-Red")
+        st.subheader(f"📻 {active_menu}")
         with st.form("add_track_form"):
-            titulo = st.text_input("Título")
-            artista = st.text_input("Artista")
+            titulo = st.text_input("Título del tema")
+            artista = st.text_input("Artista", "BASA AI")
             genero = st.text_input("Género", "Global Mix")
-            banda = st.selectbox("Emisora", ["A", "B"])
-            url = st.text_input("URL del track o stream", f"{BACKEND}/api/radio/state")
+            banda = st.selectbox("Emisora Destino", ["A", "B"])
+            url = st.text_input("URL del audio / stream", f"{BACKEND}/api/radio/state")
             if st.form_submit_button("Agregar a Emisora Online"):
-                engine.add_track(titulo, artista, genero, banda, url)
-                st.success("Agregado a la emisora online")
-        try:
-            st.dataframe(engine.fetch_playlist())
+                if titulo.strip():
+                    res = engine.add_track(titulo.strip(), artista.strip(), genero.strip(), banda, url.strip())
+                    st.success("Solicitud procesada")
+                    st.json(res)
+                else:
+                    st.warning("Escribe un título antes de guardar.")
+        c_pl, c_pr = st.columns(2)
+        with c_pl:
+            st.markdown("**Playlist en Vivo**")
+            pl = engine.fetch_playlist()
+            st.dataframe(pl if pl else [{"info": "Sin pistas remotas aún"}])
+        with c_pr:
+            st.markdown("**Programación Horaria 24/7**")
             st.json(engine.fetch_programacion())
-        except Exception as err:
-            st.error(str(err))
 
 if auto_refresh:
     time.sleep(15)
@@ -1845,8 +2206,9 @@ jobs:
         env:
           BASA_BACKEND: \${{ secrets.BASA_BACKEND_URL || '${backendBase}' }}
         run: |
-          mkdir -p .streamlit
+          mkdir -p .streamlit public/assets/aistudio
           curl -fsSL "$BASA_BACKEND/api/streamlit/export-app" -o app.py
+          cp app.py public/assets/aistudio/app_645ebc66.py
           curl -fsSL "$BASA_BACKEND/api/streamlit/export-engine" -o basa_ai_engine.py
           curl -fsSL "$BASA_BACKEND/api/streamlit/export-config" -o .streamlit/config.toml
           printf "streamlit>=1.36.0\\nrequests>=2.31.0\\n" > requirements.txt
@@ -1861,7 +2223,7 @@ jobs:
         run: |
           git config user.name "BASA Autonomous Bot"
           git config user.email "bot@basaradio.local"
-          git add app.py basa_ai_engine.py .streamlit/config.toml requirements.txt
+          git add app.py basa_ai_engine.py .streamlit/config.toml requirements.txt public/assets/aistudio/app_645ebc66.py
           if ! git diff --cached --quiet; then
             git commit -m "chore: auto-sync BASA Radio AI Studio & Streamlit engine"
             git push
@@ -1882,7 +2244,7 @@ jobs:
 
 app.get('/api/streamlit/live-manifest', (_req: Request, res: Response) => {
   res.json({
-    version: '2.1.0',
+    version: '2.2.0',
     stationName: liveRadioState.stationName,
     menus: [
       'Estudio en Vivo',
@@ -1890,6 +2252,8 @@ app.get('/api/streamlit/live-manifest', (_req: Request, res: Response) => {
       'Crear Espacio',
       'Cine y Series 5K HD',
       'Control Master & Streamlit',
+      'Auto-Reparación IA 5s',
+      'Suite DevOps & Nube',
       'Mi Música',
       'Programas y Listas',
       'Emisoras Online',
@@ -1937,21 +2301,21 @@ app.get('/api/streamlit/export-config', (_req: Request, res: Response) => {
 });
 
 app.get('/api/streamlit/export-engine', (req: Request, res: Response) => {
-  const safeBackend = resolveBackendBase(req);
+  const safeBackend = resolvePublicStreamlitBackend(req);
   res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="basa_ai_engine.py"');
   res.send(buildPythonEngine(safeBackend));
 });
 
 app.get('/api/streamlit/export-workflow', (req: Request, res: Response) => {
-  const safeBackend = resolveBackendBase(req);
+  const safeBackend = resolvePublicStreamlitBackend(req);
   res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="auto_sync_basa.yml"');
   res.send(buildGitHubWorkflow(safeBackend));
 });
 
 app.get('/api/streamlit/export-app', (req: Request, res: Response) => {
-  const safeBackend = resolveBackendBase(req);
+  const safeBackend = resolvePublicStreamlitBackend(req);
   res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="app.py"');
   res.send(buildStreamlitApp(safeBackend));
@@ -2814,13 +3178,16 @@ app.post('/api/dev/push-installer-to-github', async (req: Request, res: Response
   }
 
   devInfraState.githubRepo = repo;
-  const safeBackend = devInfraState.backendPublicUrl || resolveBackendBase(req);
+  const safeBackend = resolvePublicStreamlitBackend(req);
+  const fullAppPy = buildStreamlitApp(safeBackend);
+  const fullEnginePy = buildPythonEngine(safeBackend);
   const filesToPush = [
     { path: 'render.yaml', content: buildRenderBlueprintYaml(devInfraState.renderServiceName, devInfraState.githubBranch) },
     { path: 'install_basa_auto.sh', content: buildAutoInstallerBash(repo, safeBackend) },
     { path: 'install_basa_auto.ps1', content: buildAutoInstallerPowerShell(repo, safeBackend) },
-    { path: 'app.py', content: buildStreamlitApp(safeBackend) },
-    { path: 'basa_ai_engine.py', content: buildPythonEngine(safeBackend) },
+    { path: 'app.py', content: fullAppPy },
+    { path: 'basa_ai_engine.py', content: fullEnginePy },
+    { path: 'public/assets/aistudio/app_645ebc66.py', content: fullAppPy },
     { path: '.streamlit/config.toml', content: buildConfigToml() },
     { path: 'requirements.txt', content: buildRequirementsTxt() },
     { path: '.github/workflows/auto_sync_basa.yml', content: buildGitHubWorkflow(safeBackend) },
