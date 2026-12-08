@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: SITA_BLOCKCHAIN_BSA
+    name: Basa76_audio_video_Ai_Studio
     env: python
     plan: free
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
