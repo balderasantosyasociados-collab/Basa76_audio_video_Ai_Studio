@@ -27,16 +27,22 @@ import {
   Copy,
   Check,
   BookmarkPlus,
+  Paperclip,
+  Palette,
+  X,
 } from 'lucide-react';
 import {
   AiGeneratedSong,
   AiSongBlueprint,
   AudioProductionResult,
+  BasaEstrenoProject,
   CreationEngineMode,
   CreativeProduction,
   DrumStyle,
   LicenseTier,
+  ProductionCharacter,
   ProductionFormat,
+  ProductionScene,
   PromptPackResult,
   SourceBasis,
   VideoResolution,
@@ -48,6 +54,14 @@ import {
   createSpeakers2020MovieDraft,
   SPEAKERS_2020_STORY_TEXT,
 } from '../utils/featuredStoryMovie';
+import {
+  HISTORIA_COMPLETA_BALDERA_PROJECT,
+  REAL_CAST_PRESETS,
+  SERIE_MUNEQUITO_GUIA_PROJECT,
+  convertEstrenoToGuestPreview,
+  convertEstrenoToProductionDraft,
+} from '../utils/basaEstrenoPattern';
+import { PreparedStoryMediaFile, prepareStoryMediaFiles } from '../utils/mediaUploadHelper';
 import { CinemaPlayerModal } from './CinemaPlayerModal';
 import { CopyrightContractModal, PaymentGateModal } from './ContractAndPaymentModals';
 import { ProductionFullEditor } from './ProductionFullEditor';
@@ -242,7 +256,10 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   const [studioStyle, setStudioStyle] = useState(STUDIO_STYLES[1]);
   const [targetPlatform, setTargetPlatform] = useState(TARGET_PLATFORMS[0]);
   const [resolution, setResolution] = useState<VideoResolution>('5K');
+  const [visualMode, setVisualMode] = useState<'cinema' | 'cartoon'>('cinema');
   const [language, setLanguage] = useState('Español');
+  const [attachedMedia, setAttachedMedia] = useState<PreparedStoryMediaFile[]>([]);
+  const [mediaBusy, setMediaBusy] = useState(false);
 
   // Audio / Music / Song specific controls
   const [audioType, setAudioType] = useState(AUDIO_TYPES[0]);
@@ -508,29 +525,102 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         return;
       }
 
-      // 4. SERIES, VIDEOS 5K, PELÍCULAS 5K
-      setGenerationStatus('Escribiendo guion, reparto, escenas 5K y banda sonora...');
+      // 4. SERIES, VIDEOS 5K, PELÍCULAS 5K (Multimodal si hay fotos/PDF/video/texto adjuntos)
       const prodFormat: ProductionFormat =
         mode === 'series' ? 'series' : mode === 'video' ? 'video' : 'movie';
 
-      const resp = await fetch('/api/ai/create-production', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          promptInput: cleaned,
-          format: prodFormat,
-          sourceBasis,
-          studioStyle,
-          targetPlatform,
-          resolution,
-          language,
-        }),
-      });
-
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data?.error || 'No se pudo generar la producción audiovisual.');
+      let data: Record<string, unknown>;
+      if (attachedMedia.length > 0) {
+        setGenerationStatus(
+          `Analizando ${attachedMedia.length} archivo(s) con IA multimodal y creando guion 5K...`
+        );
+        const resp = await fetch('/api/ai/analyze-story-media', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            idea: cleaned,
+            format: prodFormat === 'video' ? 'movie' : prodFormat,
+            visualMode,
+            studioStyle,
+            resolution: resolution === '5K' ? '5120x2880' : resolution === '4K' ? '3840x2160' : '1920x1080',
+            language,
+            sceneCount: prodFormat === 'series' ? 6 : 6,
+            files: attachedMedia.map((f) => ({
+              name: f.name,
+              mimeType: f.mimeType,
+              dataBase64: f.dataBase64,
+              textContent: f.textContent,
+            })),
+            castPresets: REAL_CAST_PRESETS,
+          }),
+        });
+        const raw = await resp.json();
+        if (!resp.ok) {
+          throw new Error(raw?.error || 'No se pudo analizar el material multimedia con IA.');
+        }
+        data = (raw.project || raw) as Record<string, unknown>;
+      } else {
+        setGenerationStatus('Escribiendo guion, reparto, escenas 5K y banda sonora...');
+        const resp = await fetch('/api/ai/create-production', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            promptInput: cleaned,
+            format: prodFormat,
+            sourceBasis,
+            studioStyle,
+            targetPlatform,
+            resolution,
+            language,
+          }),
+        });
+        data = (await resp.json()) as Record<string, unknown>;
+        if (!resp.ok) {
+          throw new Error(
+            (data?.error as string) || 'No se pudo generar la producción audiovisual.'
+          );
+        }
       }
+
+      const uploadedPreviews = attachedMedia
+        .map((m) => m.previewUrl)
+        .filter((u): u is string => Boolean(u));
+
+      const normalizedCharacters: ProductionCharacter[] = Array.isArray(data.characters)
+        ? (data.characters as Array<Record<string, unknown>>).map((c, idx) => ({
+            name: String(c.name || `Personaje ${idx + 1}`),
+            role: String(c.role || 'Reparto'),
+            description: String(c.description || ''),
+            avatarUrl:
+              typeof c.avatarUrl === 'string' && c.avatarUrl
+                ? c.avatarUrl
+                : uploadedPreviews[idx % Math.max(1, uploadedPreviews.length)],
+            cartoonTone: typeof c.cartoonTone === 'string' ? c.cartoonTone : undefined,
+          }))
+        : [];
+
+      const normalizedScenes: ProductionScene[] = Array.isArray(data.scenes)
+        ? (data.scenes as Array<Record<string, unknown>>).map((sc, idx) => ({
+            index: idx + 1,
+            title: String(sc.title || `Escena ${idx + 1}`),
+            durationLabel: String(sc.durationLabel || `0${idx + 1}:30`),
+            durationSec: typeof sc.durationSec === 'number' ? sc.durationSec : 15,
+            visualDescription: String(sc.visualDescription || sc.description || ''),
+            cameraAndLighting: String(
+              sc.cameraAndLighting ||
+                `${sc.camera || '5K Anamórfico'} · ${sc.lighting || 'Iluminación de estudio'}`
+            ),
+            dialogue: String(sc.dialogue || sc.narrationText || ''),
+            narrationText: String(sc.narrationText || sc.dialogue || ''),
+            imageUrl:
+              typeof sc.imageUrl === 'string' && sc.imageUrl
+                ? sc.imageUrl
+                : uploadedPreviews[idx % Math.max(1, uploadedPreviews.length)],
+            visualMode:
+              sc.visualMode === 'cartoon' || visualMode === 'cartoon' ? 'cartoon' : 'cinema',
+            accentColor: String(sc.accentColor || '#F59E0B'),
+          }))
+        : [];
 
       const generatedId = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const draft: Omit<
@@ -547,9 +637,14 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         id: generatedId,
         format: prodFormat,
         sourceBasis,
-        studioStyle,
+        studioStyle:
+          visualMode === 'cartoon'
+            ? 'BASA Muñequito 2D · Guía Animada'
+            : studioStyle,
         targetPlatform,
         resolution,
+        visualMode,
+        allowDirectDownload: true,
         promptInput: cleaned,
         title: String(data.title || 'Producción Original BASA'),
         genre: String(data.genre || 'Cine & Música'),
@@ -557,20 +652,20 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         logline: String(data.logline || 'Una obra original creada en BASA Espacio Creativo.'),
         synopsis: String(data.synopsis || ''),
         lyrics: String(data.lyrics || ''),
-        soundtrackPrompt: String(data.soundtrackPrompt || ''),
+        soundtrackPrompt: String(data.soundtrackPrompt || data.soundtrack || ''),
         bpm: Number(data.bpm || 108),
         drumStyle: (data.drumStyle as DrumStyle) || 'pop',
         chordProgression: Array.isArray(data.chordProgression)
-          ? data.chordProgression
+          ? (data.chordProgression as number[][])
           : [[57, 60, 64, 67]],
         bassNotes: Array.isArray(data.bassNotes)
-          ? data.bassNotes
+          ? (data.bassNotes as number[])
           : [45, 45, 41, 41, 43, 43, 40, 40],
         melodyNotes: Array.isArray(data.melodyNotes)
-          ? data.melodyNotes
+          ? (data.melodyNotes as number[])
           : [69, 72, 76, 74, 72, 69, 67, 69, 72, 76, 79, 76, 74, 72, 71, 69],
-        characters: Array.isArray(data.characters) ? data.characters : [],
-        scenes: Array.isArray(data.scenes) ? data.scenes : [],
+        characters: normalizedCharacters,
+        scenes: normalizedScenes,
       };
 
       if (user) {
@@ -582,6 +677,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
           ...draft,
           ownerId: 'guest',
           ownerName: 'Visitante (Sin guardar)',
+          allowDirectDownload: true,
           contractSigned: false,
           isPaid: false,
           licenseTier: 'none',
@@ -796,6 +892,44 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     }
   };
 
+  const handleOpenBuiltInStoryProject = async (
+    project: BasaEstrenoProject,
+    openPlayerDirectly = true
+  ) => {
+    setErrorMessage(null);
+    setMode(project.format === 'series' ? 'series' : 'movie');
+    setVisualMode(project.visualMode || 'cinema');
+    setPromptInput(project.synopsis);
+    setSourceBasis('real_history');
+
+    const preview = convertEstrenoToGuestPreview(project);
+    if (user) {
+      const existing = userProductions.find((p) => p.id === project.id);
+      if (existing) {
+        const enriched = { ...existing, allowDirectDownload: true };
+        setActiveId(existing.id);
+        setResultStage('cinema');
+        if (openPlayerDirectly) setPlayerProduction(enriched);
+        return;
+      }
+      try {
+        const draft = convertEstrenoToProductionDraft(project, project.id);
+        await onCreateProduction(draft);
+        setLocalPreview(null);
+        setActiveId(draft.id);
+        setResultStage('cinema');
+        if (openPlayerDirectly) setPlayerProduction(preview);
+        return;
+      } catch {
+        // Fallback to instant playable guest preview if offline
+      }
+    }
+    setLocalPreview(preview);
+    setActiveId(preview.id);
+    setResultStage('cinema');
+    if (openPlayerDirectly) setPlayerProduction(preview);
+  };
+
   const handleSaveProductionEdits = async (
     target: CreativeProduction,
     updates: ProductionUpdateFields
@@ -872,7 +1006,25 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleOpenBuiltInStoryProject(HISTORIA_COMPLETA_BALDERA_PROJECT, true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            <span>Mi Historia Completa (10 Cap.)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleOpenBuiltInStoryProject(SERIE_MUNEQUITO_GUIA_PROJECT, true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Palette className="w-3.5 h-3.5" />
+            <span>Guía Muñequito 2D</span>
+          </button>
+
           <button
             type="button"
             disabled={seedingFeatured}
@@ -886,8 +1038,8 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             )}
             <span>
               {user
-                ? 'Cargar / Guardar Película Modelo (Pg 169-171)'
-                : 'Abrir Película Modelo (Pg 169-171)'}
+                ? 'Película Modelo (Pg 169-171)'
+                : 'Película Modelo (Pg 169-171)'}
             </span>
           </button>
 
@@ -1227,6 +1379,94 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                     <option value="Inglés">Inglés</option>
                     <option value="Bilingüe Español / Inglés">Bilingüe ES/EN</option>
                   </select>
+                </div>
+              </div>
+
+              {/* Modo Visual & Subida Multimodal */}
+              <div className="space-y-2.5 pt-1">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Modo Visual de Render 5K</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisualMode('cinema')}
+                      className={`px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                        visualMode === 'cinema'
+                          ? 'bg-rose-600/20 border-rose-500 text-white'
+                          : 'bg-[#0B0E14] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      Cine Realista 5K
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisualMode('cartoon')}
+                      className={`px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                        visualMode === 'cartoon'
+                          ? 'bg-emerald-600/20 border-emerald-500 text-white'
+                          : 'bg-[#0B0E14] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      Muñequito 2D (Guía)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-[#0B0E14] border border-white/10 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-300">
+                      Fotos reales, Video, PDF o Guion TXT (Opcional)
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/8 hover:bg-white/15 border border-white/10 text-[11px] font-semibold text-white cursor-pointer">
+                      <Paperclip className="w-3 h-3" />
+                      <span>{mediaBusy ? 'Cargando...' : 'Adjuntar Archivos'}</span>
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/*,application/pdf,video/mp4,video/webm,.txt,.md"
+                        className="hidden"
+                        onChange={async (e) => {
+                          if (!e.target.files?.length) return;
+                          setMediaBusy(true);
+                          try {
+                            const items = await prepareStoryMediaFiles(e.target.files);
+                            setAttachedMedia((prev) => [...prev, ...items].slice(0, 6));
+                          } finally {
+                            setMediaBusy(false);
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {attachedMedia.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {attachedMedia.map((item) => (
+                        <div
+                          key={item.id}
+                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/6 border border-white/10 text-[11px] text-slate-200 max-w-full"
+                        >
+                          {item.previewUrl && (
+                            <img
+                              src={item.previewUrl}
+                              alt={item.name}
+                              className="w-4 h-4 rounded object-cover shrink-0"
+                            />
+                          )}
+                          <span className="truncate max-w-[130px]">{item.name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttachedMedia((prev) => prev.filter((x) => x.id !== item.id))
+                            }
+                            className="text-slate-400 hover:text-rose-400 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </>

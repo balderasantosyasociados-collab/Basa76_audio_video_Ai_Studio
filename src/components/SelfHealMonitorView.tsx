@@ -71,8 +71,46 @@ export const SelfHealMonitorView: React.FC<SelfHealMonitorViewProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AiSelfHealAnalysis | null>(null);
   const [copiedRepaired, setCopiedRepaired] = useState(false);
+  const [isRestoringMirror, setIsRestoringMirror] = useState(false);
+  const [mirrorNotice, setMirrorNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleRestoreMirrorNow = async () => {
+    setIsRestoringMirror(true);
+    setMirrorNotice(null);
+    try {
+      const resp = await fetch('/api/system/restore-mirror', { method: 'POST' });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        snapshotCount?: number;
+        restored?: string[];
+        error?: string;
+      };
+      if (!resp.ok) throw new Error(data?.error || 'Error ejecutando espejo local.');
+      const restoredCount = Array.isArray(data.restored) ? data.restored.length : 0;
+      setMirrorNotice(
+        restoredCount > 0
+          ? `Espejo .basa_cloud_mirror restauró ${restoredCount} archivo(s) en <5s y refrescó ${data.snapshotCount || 0} snapshots.`
+          : `Espejo .basa_cloud_mirror verificado: ${data.snapshotCount || 0} archivos críticos respaldados.`
+      );
+      onLogAiEvent({
+        subsystem: 'Espejo Local .basa_cloud_mirror',
+        severity: 'ok',
+        issue: restoredCount > 0 ? `Detectados ${restoredCount} archivo(s) dañados` : 'Verificación preventiva de snapshots',
+        actionTaken:
+          restoredCount > 0
+            ? `Restaurados ${data.restored?.join(', ')} desde espejo local (<5s).`
+            : `${data.snapshotCount || 0} snapshots actualizados.`,
+        source: 'auto-5s',
+      });
+      await onRunScanNow();
+    } catch (err) {
+      setMirrorNotice(err instanceof Error ? err.message : 'No se pudo verificar el espejo local.');
+    } finally {
+      setIsRestoringMirror(false);
+    }
+  };
 
   const handleFilePicked = async (file: File) => {
     setFileName(file.name);
@@ -238,6 +276,16 @@ export const SelfHealMonitorView: React.FC<SelfHealMonitorViewProps> = ({
 
             <button
               type="button"
+              disabled={isRestoringMirror}
+              onClick={handleRestoreMirrorNow}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 disabled:opacity-50 border border-emerald-500/40 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ShieldCheck className={`w-3.5 h-3.5 ${isRestoringMirror ? 'animate-pulse' : ''}`} />
+              <span>{isRestoringMirror ? 'Sincronizando Espejo...' : 'Espejo & Auto-Sanar (<5s)'}</span>
+            </button>
+
+            <button
+              type="button"
               disabled={isAnalyzingAi}
               onClick={() => runGeminiSelfHeal('system')}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
@@ -251,6 +299,19 @@ export const SelfHealMonitorView: React.FC<SelfHealMonitorViewProps> = ({
             </button>
           </div>
         </div>
+
+        {mirrorNotice && (
+          <div className="rounded-lg bg-emerald-950/40 border border-emerald-500/35 px-3.5 py-2 text-xs text-emerald-200 flex items-center justify-between gap-2">
+            <span>{mirrorNotice}</span>
+            <button
+              type="button"
+              onClick={() => setMirrorNotice(null)}
+              className="text-emerald-300 hover:text-white text-[11px] font-mono cursor-pointer"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
 
         {/* 4-Column Telemetry KPI Strip */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -278,12 +339,16 @@ export const SelfHealMonitorView: React.FC<SelfHealMonitorViewProps> = ({
           </div>
 
           <div className="rounded-lg bg-[#0B0E14] border border-white/8 p-3.5">
-            <p className="text-xs text-slate-400">Módulos y Archivos Servidor</p>
+            <p className="text-xs text-slate-400">Módulos y Espejo Local (&lt;5s)</p>
             <p className="text-base font-semibold font-mono tabular-nums text-white mt-1">
               {serverReport ? `${serverReport.healthyCount} / ${serverReport.filesChecked}` : 'Verificando...'}
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              {serverReport?.distReady ? 'Compilado producción listo' : 'Modo desarrollo activo'}
+              {serverReport?.mirrorCount
+                ? `${serverReport.mirrorCount} snapshots .basa_cloud_mirror`
+                : serverReport?.distReady
+                ? 'Compilado producción listo'
+                : 'Modo desarrollo activo'}
             </p>
           </div>
 

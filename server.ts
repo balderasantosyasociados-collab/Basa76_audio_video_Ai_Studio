@@ -175,17 +175,48 @@ async function generateTtsResilient(
   ]);
 }
 
+function ensureWavBase64(base64Data: string, mimeType = ''): string {
+  const buf = Buffer.from(base64Data, 'base64');
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === 'RIFF') {
+    return base64Data;
+  }
+  const rateMatch = mimeType.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? Math.max(8000, Math.min(48000, Number(rateMatch[1]) || 24000)) : 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+  const dataSize = buf.length;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataSize, 40);
+  return Buffer.concat([header, buf]).toString('base64');
+}
+
 const app = express();
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '28mb' }));
 
 // Allow Streamlit Cloud & cross-device radio bridges to communicate with public bridge routes
 app.use((req: Request, res: Response, next) => {
   const isBridgeRoute =
     req.path === '/streaming' ||
+    req.path === '/health' ||
     req.path.startsWith('/playlist') ||
     req.path.startsWith('/programacion') ||
     req.path === '/locutor' ||
     req.path.startsWith('/api/radio/') ||
+    req.path.startsWith('/api/vault/') ||
     req.path.startsWith('/api/streamlit/');
   if (isBridgeRoute) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -456,14 +487,15 @@ app.post('/api/ai/vocal', async (req: Request, res: Response) => {
       },
     });
 
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    const inlinePart = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+    const base64Audio = inlinePart?.data;
     if (!base64Audio) {
       res.status(502).json({ error: 'No se recibió audio vocal desde el modelo.' });
       return;
     }
 
     res.json({
-      audioBase64: base64Audio,
+      audioBase64: ensureWavBase64(base64Audio, inlinePart?.mimeType || ''),
       mimeType: 'audio/wav',
     });
   } catch (err) {
@@ -973,7 +1005,8 @@ Devuelve JSON estricto con:
       },
     });
 
-    const base64Audio = ttsResp.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    const inlinePart = ttsResp.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+    const base64Audio = inlinePart?.data;
     if (!base64Audio) {
       res.status(502).json({ error: 'No se recibió audio WAV del sintetizador vocal.' });
       return;
@@ -985,7 +1018,7 @@ Devuelve JSON estricto con:
       summary: scriptData.summary || '',
       spokenScript: spokenText,
       voiceName,
-      audioBase64: base64Audio,
+      audioBase64: ensureWavBase64(base64Audio, inlinePart?.mimeType || ''),
       mimeType: 'audio/wav',
       createdAtMs: Date.now(),
     });
@@ -1254,14 +1287,16 @@ app.post('/locutor', async (req: Request, res: Response) => {
       },
     });
 
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    const inlinePart = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+    const base64Audio = inlinePart?.data;
     if (!base64Audio) {
       res.status(502).json({ error: 'No se pudo generar el audio de locución.' });
       return;
     }
 
+    const wavBase64 = ensureWavBase64(base64Audio, inlinePart?.mimeType || '');
     const fileName = `locucion_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.wav`;
-    const buf = Buffer.from(base64Audio, 'base64');
+    const buf = Buffer.from(wavBase64, 'base64');
 
     // Keep bounded cache of max 25 locutor clips
     if (locutorAudioStore.size >= 25) {
@@ -1278,7 +1313,7 @@ app.post('/locutor', async (req: Request, res: Response) => {
     res.json({
       archivo: fileName,
       url: relativeUrl,
-      audioBase64: base64Audio,
+      audioBase64: wavBase64,
       mimeType: 'audio/wav',
     });
   } catch (err) {
@@ -1499,6 +1534,12 @@ enableXsrfProtection = false
 function buildRequirementsTxt(): string {
   return `streamlit>=1.36.0
 requests>=2.31.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.7.0
+numpy>=1.26.0
+PyGithub>=2.4.0
+google-genai>=1.0.0
 `;
 }
 
@@ -1507,6 +1548,7 @@ function buildPythonEngine(backendBase: string): string {
 import json
 import os
 import re
+import struct
 import time
 from typing import Any, Dict, List, Optional
 import requests
@@ -1518,6 +1560,7 @@ FULL_MENU_ITEMS = [
     "Estudio en Vivo",
     "IA Musical Autónoma",
     "Crear Espacio",
+    "BASA-Estreno 5K",
     "Cine y Series 5K HD",
     "Control Master & Streamlit",
     "Auto-Reparación IA 5s",
@@ -1635,6 +1678,34 @@ class BasaAutonomousEngine:
                 continue
         return None
 
+    def _ensure_wav_bytes(self, raw: bytes, sample_rate: int = 24000) -> bytes:
+        if not raw:
+            return raw
+        if len(raw) >= 4 and raw[:4] == b"RIFF":
+            return raw
+        num_channels = 1
+        bits_per_sample = 16
+        byte_rate = sample_rate * num_channels * (bits_per_sample // 8)
+        block_align = num_channels * (bits_per_sample // 8)
+        data_size = len(raw)
+        header = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF",
+            36 + data_size,
+            b"WAVE",
+            b"fmt ",
+            16,
+            1,
+            num_channels,
+            sample_rate,
+            byte_rate,
+            block_align,
+            bits_per_sample,
+            b"data",
+            data_size,
+        )
+        return header + raw
+
     def _gemini_direct_tts(self, texto: str, voice_name: str = "Kore") -> Optional[bytes]:
         if not self.gemini_api_key or self.gemini_api_key == "MY_GEMINI_API_KEY":
             return None
@@ -1662,7 +1733,7 @@ class BasaAutonomousEngine:
                     .get("data")
                 )
                 if b64:
-                    return base64.b64decode(b64)
+                    return self._ensure_wav_bytes(base64.b64decode(b64))
             except Exception:
                 continue
         return None
@@ -1753,7 +1824,7 @@ class BasaAutonomousEngine:
             audio_bytes = None
             if res.get("audioBase64"):
                 try:
-                    audio_bytes = base64.b64decode(res["audioBase64"])
+                    audio_bytes = self._ensure_wav_bytes(base64.b64decode(res["audioBase64"]))
                 except Exception:
                     audio_bytes = None
             return {
@@ -1902,6 +1973,7 @@ except ImportError:
         "Estudio en Vivo",
         "IA Musical Autónoma",
         "Crear Espacio",
+        "BASA-Estreno 5K",
         "Cine y Series 5K HD",
         "Control Master & Streamlit",
         "Auto-Reparación IA 5s",
@@ -2122,11 +2194,41 @@ else:
             with st.spinner("Componiendo canción completa..."):
                 st.json(engine.compose_ai_music(prompt, genero, idioma))
 
-    elif active_menu in ["Crear Espacio", "Cine y Series 5K HD"]:
-        st.subheader("🎬 Estudio de Cine, Series, Videos y Música 5K")
-        idea = st.text_area("Escribe tu idea, historia o guion", "Historia de superación de albañil a orador e instructor financiero.")
-        formato = st.selectbox("Formato", ["movie", "series", "video", "music"])
-        origen = st.selectbox("Base Narrativa", ["original", "real_history", "myth"])
+    elif active_menu in ["Crear Espacio", "BASA-Estreno 5K", "Cine y Series 5K HD"]:
+        st.subheader("🎬 Estudio de Cine, Series, Videos, Muñequitos y Música 5K")
+        preset_choice = st.selectbox(
+            "Plantilla / Historia Modelo",
+            [
+                "Personalizado",
+                "Historia Completa de Pedro Aníbal Baldera y Los Baldera (10 Capítulos)",
+                "Serie Muñequito Animado 2D (Guía Disney/Pixar)",
+                "El Lápiz de Cal (Película 5 Actos)",
+            ],
+        )
+        default_idea = "Historia de superación de albañil a orador e instructor financiero."
+        default_format = "movie"
+        if "Historia Completa" in preset_choice:
+            default_idea = (
+                "Historia real en 10 capítulos de Pedro Aníbal Baldera: infancia con Tía Julia, Pimentel y el tren, "
+                "ladrillos en Matuán, consejos de Masú, contraste de trabajo con Mayor, formación contable y auditoría, "
+                "matrimonio con Wilfrida D. Santos del Orbe y sus hijos Jhonelfri Aníbal y Wilfrianny María, "
+                "Pandemia 2020, Tania Báez, Asistente Virtual, CICACEP México con Dra. Anayd Urbán y Speakers 2020."
+            )
+            default_format = "series"
+        elif "Muñequito" in preset_choice:
+            default_idea = (
+                "Serie animada en estilo Muñequito 2D guía para futuras historias, canciones y videos: "
+                "Pedrito y su Lápiz de Cal junto al tren de Pimentel y el hogar Baldera Santos."
+            )
+            default_format = "series"
+        elif "Lápiz de Cal" in preset_choice:
+            default_idea = (
+                "EL LAPIZ DE CAL: De cargar ladrillos a los 12 años en el Cementerio de Matuán con el consejo de Masú "
+                "hasta Auditoría, Speakers 2020 y la Fundación Hermandad Los Baldera."
+            )
+        idea = st.text_area("Escribe tu idea, historia o guion", default_idea)
+        formato = st.selectbox("Formato", ["movie", "series", "video", "music"], index=1 if default_format == "series" else 0)
+        origen = st.selectbox("Base Narrativa", ["real_history", "original", "myth"])
         if st.button("Producir Obra 5K con IA"):
             with st.spinner("Generando guion, escenas 5K y banda sonora..."):
                 st.json(engine.create_cinema_production(idea, formato, origen, "5K"))
@@ -2250,6 +2352,7 @@ app.get('/api/streamlit/live-manifest', (_req: Request, res: Response) => {
       'Estudio en Vivo',
       'IA Musical Autónoma',
       'Crear Espacio',
+      'BASA-Estreno 5K',
       'Cine y Series 5K HD',
       'Control Master & Streamlit',
       'Auto-Reparación IA 5s',
@@ -2616,6 +2719,10 @@ Genera un plan completo y realista de monetización y publicación multi-red en 
 // 10. Autonomous 5-Second Watchdog & Free-Tier Gemini Self-Healing Engine
 // ============================================================================
 const SERVER_BOOT_MS = Date.now();
+const BASA_MIRROR_DIR = path.resolve(__dirname, '.basa_cloud_mirror');
+const BASA_VAULT_DIR = path.resolve(__dirname, 'basa_media_vault');
+const VAULT_CATALOG_FILE = path.join(BASA_VAULT_DIR, 'basa_multicloud_catalog.json');
+
 const WATCHDOG_ALLOWLIST = [
   'package.json',
   'index.html',
@@ -2626,8 +2733,190 @@ const WATCHDOG_ALLOWLIST = [
   'src/firebase.ts',
   'src/utils/storage.ts',
   'src/utils/firestoreProductions.ts',
+  'app.py',
+  'basa_ai_engine.py',
+  'backend.py',
+  'dev_console.py',
+  'render.yaml',
+  'requirements.txt',
   'dist/index.html',
 ] as const;
+
+function ensureVaultDirectories() {
+  try {
+    fs.mkdirSync(BASA_MIRROR_DIR, { recursive: true });
+    fs.mkdirSync(BASA_VAULT_DIR, { recursive: true });
+  } catch {
+    // Ignore read-only filesystem edge cases
+  }
+}
+
+function mirrorKeyForPath(relPath: string): string {
+  return `${relPath.replace(/[^a-zA-Z0-9._-]/g, '__')}.bak`;
+}
+
+function createMirrorSnapshots(): number {
+  ensureVaultDirectories();
+  let count = 0;
+  for (const relPath of WATCHDOG_ALLOWLIST) {
+    if (relPath === 'dist/index.html') continue;
+    const absPath = path.resolve(__dirname, relPath);
+    if (!absPath.startsWith(__dirname + path.sep)) continue;
+    try {
+      const stat = fs.statSync(absPath);
+      if (!stat.isFile() || stat.size === 0) continue;
+      const raw = fs.readFileSync(absPath, 'utf8');
+      if (relPath.endsWith('.json')) {
+        JSON.parse(raw);
+      }
+      fs.writeFileSync(path.join(BASA_MIRROR_DIR, mirrorKeyForPath(relPath)), raw, 'utf8');
+      count += 1;
+    } catch {
+      // Do not overwrite clean snapshot with broken file
+    }
+  }
+  return count;
+}
+
+function restoreFileFromMirror(relPath: string): boolean {
+  if (relPath === 'dist/index.html') return false;
+  const absPath = path.resolve(__dirname, relPath);
+  if (!absPath.startsWith(__dirname + path.sep)) return false;
+  const mirrorPath = path.join(BASA_MIRROR_DIR, mirrorKeyForPath(relPath));
+  try {
+    if (!fs.existsSync(mirrorPath)) return false;
+    const bakContent = fs.readFileSync(mirrorPath, 'utf8');
+    if (!bakContent.trim()) return false;
+    if (relPath.endsWith('.json')) {
+      JSON.parse(bakContent);
+    }
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    fs.writeFileSync(absPath, bakContent, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function synthesizeServerWavTrack(title: string, bpm = 122, durationSec = 10): {
+  filePath: string;
+  fileName: string;
+  sizeBytes: number;
+} {
+  ensureVaultDirectories();
+  const sampleRate = 44100;
+  const safeBpm = Math.max(60, Math.min(180, Math.round(bpm || 122)));
+  const dur = Math.max(4, Math.min(20, Math.round(durationSec || 10)));
+  const totalSamples = sampleRate * dur;
+  const numChannels = 2;
+  const dataBytes = totalSamples * numChannels * 2;
+  const buffer = Buffer.alloc(44 + dataBytes);
+
+  // Standard RIFF/WAV PCM stereo header
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + dataBytes, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(numChannels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * numChannels * 2, 28);
+  buffer.writeUInt16LE(numChannels * 2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(dataBytes, 40);
+
+  const roots = [220.0, 174.61, 261.63, 196.0];
+  const beatFreq = safeBpm / 60.0;
+  const fadeSamples = Math.min(Math.floor(sampleRate * 0.35), Math.floor(totalSamples / 4));
+
+  for (let i = 0; i < totalSamples; i += 1) {
+    const t = i / sampleRate;
+    const step = Math.floor(t * (beatFreq / 2)) % 4;
+    const root = roots[step];
+    const pulse = 0.55 + 0.45 * Math.pow(Math.sin(Math.PI * beatFreq * t), 2);
+    let env = 1.0;
+    if (i < fadeSamples) env = i / fadeSamples;
+    else if (i > totalSamples - fadeSamples) env = (totalSamples - i) / fadeSamples;
+
+    const l =
+      (0.30 * Math.sin(2 * Math.PI * root * t) +
+        0.22 * Math.sin(2 * Math.PI * root * 1.25 * t) +
+        0.16 * Math.sin(2 * Math.PI * root * 1.5 * t) +
+        0.18 * Math.sin(2 * Math.PI * root * 0.5 * t)) *
+      pulse *
+      env;
+    const r =
+      (0.28 * Math.sin(2 * Math.PI * root * t + 0.35) +
+        0.24 * Math.sin(2 * Math.PI * root * 1.25 * t + 0.55) +
+        0.18 * Math.sin(2 * Math.PI * root * 1.5 * t + 0.2) +
+        0.18 * Math.sin(2 * Math.PI * root * 0.5 * t)) *
+      pulse *
+      env;
+
+    const lInt = Math.max(-32767, Math.min(32767, Math.round(l * 32767)));
+    const rInt = Math.max(-32767, Math.min(32767, Math.round(r * 32767)));
+    const offset = 44 + i * 4;
+    buffer.writeInt16LE(lInt, offset);
+    buffer.writeInt16LE(rInt, offset + 2);
+  }
+
+  const safeName = title.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'BASA_Vault_Track';
+  const fileName = `${safeName}_${Date.now()}.wav`;
+  const filePath = path.join(BASA_VAULT_DIR, fileName);
+  fs.writeFileSync(filePath, buffer);
+  return { filePath, fileName, sizeBytes: buffer.length };
+}
+
+function readVaultCatalog(): Record<string, unknown>[] {
+  ensureVaultDirectories();
+  if (!fs.existsSync(VAULT_CATALOG_FILE)) {
+    return [
+      {
+        id: 'vault-seed-lapiz-de-cal',
+        timestamp: new Date().toISOString(),
+        tema_tendencia: 'Cine Biográfico 5K & Música Orquestal Autónoma',
+        titulo_cancion: 'El Lápiz de Cal · Suite Banda A',
+        bpm: 92,
+        guion_locutor:
+          'Transmitiendo BASA Radio AI Studio Dual-Band 24/7 con bóveda multi-nube activa y auto-reparación en menos de 5 segundos.',
+        concepto_serie_5k: {
+          titulo: 'EL LAPIZ DE CAL',
+          sinopsis:
+            'De cargar ladrillos bajo el sol a transformar la historia en auditoría, conferencias y legado en 5K.',
+          resolucion: '5120x2880 (5K UHD)',
+          estado: 'Listo para producción y streaming',
+        },
+        listenUrl: '/api/vault/listen',
+      },
+    ];
+  }
+  try {
+    const raw = fs.readFileSync(VAULT_CATALOG_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeVaultCatalog(entries: Record<string, unknown>[]) {
+  ensureVaultDirectories();
+  const payload = JSON.stringify(entries.slice(0, 200), null, 2);
+  fs.writeFileSync(VAULT_CATALOG_FILE, payload, 'utf8');
+  try {
+    fs.writeFileSync(
+      path.join(BASA_MIRROR_DIR, 'basa_multicloud_catalog.json.bak'),
+      payload,
+      'utf8'
+    );
+  } catch {
+    // non-fatal
+  }
+}
+
+createMirrorSnapshots();
 
 const FALLBACK_PROGRAMACION: SharedProgramSlot[] = [
   {
@@ -2668,8 +2957,20 @@ const FALLBACK_PROGRAMACION: SharedProgramSlot[] = [
   },
 ];
 
+app.get('/health', (_req: Request, res: Response) => {
+  res.json({
+    status: 'healthy',
+    service: 'BASA Radio AI Studio',
+    uptimeSec: Math.round((Date.now() - SERVER_BOOT_MS) / 1000),
+    geminiConfigured: Boolean(getAiClient()),
+    mirrorReady: fs.existsSync(BASA_MIRROR_DIR),
+    timestamp_utc: new Date().toISOString(),
+  });
+});
+
 app.get('/api/system/watchdog', (_req: Request, res: Response) => {
   let autoRepairedCount = 0;
+  const autoRestoredFiles: string[] = [];
 
   // 1. Self-heal live runtime radio state if any array/field degraded
   if (!Array.isArray(liveRadioState.programacion) || liveRadioState.programacion.length === 0) {
@@ -2712,7 +3013,7 @@ app.get('/api/system/watchdog', (_req: Request, res: Response) => {
     autoRepairedCount += 1;
   }
 
-  // 2. Inspect allowlisted core files non-destructively
+  // 2. Inspect allowlisted core files and auto-restore in <5s from .basa_cloud_mirror on corruption
   const checks: {
     path: string;
     status: 'ok' | 'warning' | 'error';
@@ -2728,41 +3029,54 @@ app.get('/api/system/watchdog', (_req: Request, res: Response) => {
     try {
       const stat = fs.statSync(absPath);
       if (!stat.isFile() || stat.size === 0) {
-        checks.push({
-          path: relPath,
-          status: 'error',
-          sizeBytes: stat.size,
-          detail: 'Archivo vacío o ilegible.',
-        });
-        continue;
+        throw new Error('Archivo vacío o truncado.');
       }
 
+      const raw = fs.readFileSync(absPath, 'utf8');
       if (relPath.endsWith('.json')) {
-        const raw = fs.readFileSync(absPath, 'utf8');
         JSON.parse(raw);
-        checks.push({
-          path: relPath,
-          status: 'ok',
-          sizeBytes: stat.size,
-          detail: 'JSON íntegro y validado.',
-        });
-      } else {
-        checks.push({
-          path: relPath,
-          status: 'ok',
-          sizeBytes: stat.size,
-          detail: 'Módulo operativo y verificado.',
-        });
       }
-    } catch (err) {
-      const isOptionalDist = relPath === 'dist/index.html';
+
+      if (relPath !== 'dist/index.html') {
+        ensureVaultDirectories();
+        fs.writeFileSync(path.join(BASA_MIRROR_DIR, mirrorKeyForPath(relPath)), raw, 'utf8');
+      }
+
       checks.push({
         path: relPath,
-        status: isOptionalDist ? 'warning' : 'error',
-        sizeBytes: 0,
-        detail: err instanceof Error ? err.message.slice(0, 140) : 'Error leyendo archivo.',
+        status: 'ok',
+        sizeBytes: stat.size,
+        detail: relPath.endsWith('.json') ? 'JSON íntegro + espejo sincronizado.' : 'Módulo verificado + espejo al día.',
       });
+    } catch (err) {
+      const restored = restoreFileFromMirror(relPath);
+      if (restored) {
+        autoRepairedCount += 1;
+        autoRestoredFiles.push(relPath);
+        const restoredSize = fs.statSync(absPath).size;
+        checks.push({
+          path: relPath,
+          status: 'ok',
+          sizeBytes: restoredSize,
+          detail: 'Auto-reparado desde .basa_cloud_mirror en <5s.',
+        });
+      } else {
+        const isOptionalDist = relPath === 'dist/index.html';
+        checks.push({
+          path: relPath,
+          status: isOptionalDist ? 'warning' : 'error',
+          sizeBytes: 0,
+          detail: err instanceof Error ? err.message.slice(0, 140) : 'Error leyendo archivo.',
+        });
+      }
     }
+  }
+
+  let mirrorCount = 0;
+  try {
+    mirrorCount = fs.readdirSync(BASA_MIRROR_DIR).filter((f) => f.endsWith('.bak')).length;
+  } catch {
+    mirrorCount = 0;
   }
 
   const healthyCount = checks.filter((c) => c.status === 'ok').length;
@@ -2780,9 +3094,28 @@ app.get('/api/system/watchdog', (_req: Request, res: Response) => {
     healthyCount,
     issuesFound,
     autoRepairedCount,
+    mirrorCount,
+    autoRestoredFiles,
     checks,
     timestamp: Date.now(),
   });
+});
+
+app.post('/api/system/restore-mirror', (_req: Request, res: Response) => {
+  const snapshotCount = createMirrorSnapshots();
+  const restored: string[] = [];
+  for (const relPath of WATCHDOG_ALLOWLIST) {
+    if (relPath === 'dist/index.html') continue;
+    const absPath = path.resolve(__dirname, relPath);
+    try {
+      const stat = fs.statSync(absPath);
+      if (!stat.isFile() || stat.size === 0) throw new Error('empty');
+      if (relPath.endsWith('.json')) JSON.parse(fs.readFileSync(absPath, 'utf8'));
+    } catch {
+      if (restoreFileFromMirror(relPath)) restored.push(relPath);
+    }
+  }
+  res.json({ ok: true, snapshotCount, restored, timestamp: Date.now() });
 });
 
 app.post('/api/ai/self-heal', async (req: Request, res: Response) => {
@@ -2981,6 +3314,25 @@ function buildRenderBlueprintYaml(serviceName: string, branch: string): string {
         sync: false
       - key: BACKUP_WEBHOOK_URL
         sync: false
+
+  - type: web
+    name: ${safeName}-python-worker
+    runtime: python
+    plan: free
+    branch: ${safeBranch}
+    autoDeploy: true
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn backend:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        sync: false
+      - key: BACKUP_WEBHOOK_URL
+        sync: false
 `;
 }
 
@@ -3155,6 +3507,30 @@ app.get('/api/dev/download/:artifact', (req: Request, res: Response) => {
     res.send(buildGitHubWorkflow(safeBackend));
     return;
   }
+  if (artifact === 'backend.py') {
+    const backendPath = path.resolve(__dirname, 'backend.py');
+    if (fs.existsSync(backendPath)) {
+      res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="backend.py"');
+      res.send(fs.readFileSync(backendPath, 'utf8'));
+      return;
+    }
+  }
+  if (artifact === 'dev_console.py') {
+    const devPath = path.resolve(__dirname, 'dev_console.py');
+    if (fs.existsSync(devPath)) {
+      res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="dev_console.py"');
+      res.send(fs.readFileSync(devPath, 'utf8'));
+      return;
+    }
+  }
+  if (artifact === 'requirements.txt') {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="requirements.txt"');
+    res.send(buildRequirementsTxt());
+    return;
+  }
   res.status(404).json({ error: 'Artefacto instalador no reconocido.' });
 });
 
@@ -3181,12 +3557,20 @@ app.post('/api/dev/push-installer-to-github', async (req: Request, res: Response
   const safeBackend = resolvePublicStreamlitBackend(req);
   const fullAppPy = buildStreamlitApp(safeBackend);
   const fullEnginePy = buildPythonEngine(safeBackend);
+  const backendPyContent = fs.existsSync(path.resolve(__dirname, 'backend.py'))
+    ? fs.readFileSync(path.resolve(__dirname, 'backend.py'), 'utf8')
+    : '';
+  const devConsolePyContent = fs.existsSync(path.resolve(__dirname, 'dev_console.py'))
+    ? fs.readFileSync(path.resolve(__dirname, 'dev_console.py'), 'utf8')
+    : '';
   const filesToPush = [
     { path: 'render.yaml', content: buildRenderBlueprintYaml(devInfraState.renderServiceName, devInfraState.githubBranch) },
     { path: 'install_basa_auto.sh', content: buildAutoInstallerBash(repo, safeBackend) },
     { path: 'install_basa_auto.ps1', content: buildAutoInstallerPowerShell(repo, safeBackend) },
     { path: 'app.py', content: fullAppPy },
     { path: 'basa_ai_engine.py', content: fullEnginePy },
+    ...(backendPyContent ? [{ path: 'backend.py', content: backendPyContent }] : []),
+    ...(devConsolePyContent ? [{ path: 'dev_console.py', content: devConsolePyContent }] : []),
     { path: 'public/assets/aistudio/app_645ebc66.py', content: fullAppPy },
     { path: '.streamlit/config.toml', content: buildConfigToml() },
     { path: 'requirements.txt', content: buildRequirementsTxt() },
@@ -3510,6 +3894,788 @@ cinemaConcept.format debe ser exactamente uno de: series, movie, video.`;
   }
 });
 
+// ============================================================================
+// 12. BASA-Estreno 5K Production Module (EL LAPIZ DE CAL Model & Pattern Generator)
+// ============================================================================
+const basaEstrenoProjectsStore: Record<string, unknown>[] = [
+  {
+    id: 'basa_estreno_el_lapiz_de_cal',
+    title: 'EL LAPIZ DE CAL',
+    format: 'movie',
+    genre: 'Drama Biografico / Inspiracional',
+    resolution: '5120x2880',
+    aspect_ratio: '16:9',
+    language: 'Espanol dominicano',
+    visual_style:
+      'Cinematic realism, Dominican Republic, natural skin texture, dramatic lighting, emotional storytelling, film color grading',
+    soundtrack:
+      'Orquesta cinematografica dominicana, percusion organica, violonchelos, violines y piano epico esperanzador.',
+    logline:
+      'De cargar ladrillos bajo el sol del cementerio de Matuan a transformar su historia en conferencias, auditoria y legado a traves de la Fundacion Hermandad Los Baldera.',
+    patternId: 'patron_lapiz_de_cal',
+    created: new Date().toISOString(),
+    scenes: [
+      {
+        number: 1,
+        title: 'El peso del ladrillo',
+        setting: 'Cementerio de Matuan - Dia',
+        description:
+          'Pedro, 12 anos, carga ladrillos bajo el intenso sol dominicano. Trabaja en la construccion de bovedas. El polvo, el sudor y el silencio representan el peso de su realidad.',
+        emotion: 'Impacto y conflicto',
+        camera: 'Wide shot, close-up, slow dolly',
+        lighting: 'Hard tropical sunlight',
+        sound: 'Cincel, viento y ambiente natural',
+      },
+      {
+        number: 2,
+        title: 'La voz de Masu',
+        setting: 'Cocina de Masu - Noche',
+        description:
+          'Maria de Jesus cuida las manos lastimadas de Pedro. Una bombilla calida ilumina la escena. Le recuerda que su mente esta destinada a estudiar.',
+        emotion: 'Amor y esperanza',
+        camera: 'Intimate close-up, slow movement',
+        lighting: 'Warm tungsten lighting',
+        sound: 'Ambiente domestico y piano suave',
+      },
+      {
+        number: 3,
+        title: 'El lapiz pesa mas que el pico',
+        setting: 'Habitacion de Pedro - Madrugada',
+        description:
+          'Pedro estudia con un lapiz mientras se alternan imagenes de Mayor trabajando en construccion. El esfuerzo fisico contrasta con la disciplina intelectual.',
+        emotion: 'Sacrificio y determinacion',
+        camera: 'Cross cutting, macro close-ups',
+        lighting: 'Low key cinematic lighting',
+        sound: 'Percusion organica y cuerdas',
+      },
+      {
+        number: 4,
+        title: 'La transformacion',
+        setting: 'Oficina de Auditoria - Presente',
+        description:
+          'Pedro adulto analiza documentos financieros y dirige una conferencia. Sus manos ahora sostienen un boligrafo. La transicion conecta el ladrillo con el conocimiento.',
+        emotion: 'Realizacion y autoridad',
+        camera: 'Tracking shot, close-up, wide shot',
+        lighting: 'Modern cinematic office lighting',
+        sound: 'Cuerdas ascendentes y piano',
+      },
+      {
+        number: 5,
+        title: 'El destino es decision',
+        setting: 'Fundacion Hermandad Los Baldera',
+        description:
+          'Pedro comparte su experiencia con jovenes. Se arremanga la camisa y mira hacia un horizonte abierto. La historia se transforma en legado.',
+        emotion: 'Inspiracion y trascendencia',
+        camera: 'Medium shot, crane up, wide ending',
+        lighting: 'Golden hour',
+        sound: 'Piano epico y orquesta completa',
+      },
+    ],
+  },
+  {
+    id: 'historia_completa_pedro_baldera',
+    title: 'DEL LADRILLO A LA VOZ: HISTORIA COMPLETA LOS BALDERA',
+    format: 'series',
+    visualMode: 'cinema',
+    genre: 'Serie Biográfica Real · 10 Capítulos 5K',
+    resolution: '5120x2880',
+    aspect_ratio: '16:9',
+    language: 'Español dominicano',
+    visual_style: 'Disney & Columbia Pictures prestige realism with authentic family archival portraits',
+    soundtrack: 'Orquesta sinfónica cálida, piano emotivo, violonchelos y cuerdas épicas.',
+    logline:
+      'Crónica real completa en 10 capítulos de Pedro Aníbal Baldera junto a Wilfrida D. Santos, Jhonelfri, Wilfrianny, Mayor, Tía Julia, Masú, Pimentel y Speakers 2020.',
+    patternId: 'patron_historia_familiar_real',
+    created: new Date().toISOString(),
+    scenes: [
+      {
+        number: 1,
+        title: 'Pimentel, El Tren y Tía Julia',
+        setting: 'Pimentel, RD - Infancia',
+        description: 'Infancia entre vías del tren en Pimentel junto a Tía Julia y primos.',
+        emotion: 'Raíces y nostalgia',
+        camera: '65mm Anamórfico',
+        lighting: 'Golden hour caribeño',
+        sound: 'Tren lejano y guitarra cálida',
+        imageUrl: '/assets/aistudio/15-pimenteltren_66e6990b.jpg',
+        durationSec: 16,
+      },
+      {
+        number: 2,
+        title: 'El Lápiz de Cal y Familia Baldera',
+        setting: 'Matuán & Hogar Baldera Santos',
+        description: 'De cargar ladrillos a fundar el hogar con Wilfrida, Jhonelfri, Wilfrianny y Speakers 2020.',
+        emotion: 'Legado y victoria',
+        camera: 'Crane up 5K',
+        lighting: 'Cálida cinematográfica',
+        sound: 'Orquesta épica completa',
+        imageUrl: '/assets/aistudio/pb_0ec79d47.jpeg',
+        durationSec: 18,
+      },
+    ],
+  },
+  {
+    id: 'serie_munequito_guia_baldera',
+    title: 'PEDRITO Y EL LAPIZ DE CAL (SERIE MUNEQUITO GUIA 2D)',
+    format: 'series',
+    visualMode: 'cartoon',
+    genre: 'Serie Animada 2D / Muñequito Educativo & Familiar',
+    resolution: '5120x2880',
+    aspect_ratio: '16:9',
+    language: 'Español',
+    visual_style: '2D animated cartoon storybook style with real cameo medallions',
+    soundtrack: 'Música alegre de aventura animada con piano y marimba caribeña.',
+    logline:
+      'Serie animada modelo tipo muñequito en 2D que sirve de guía para transformar cualquier historia, canción o video educativo.',
+    patternId: 'patron_munequito_serie',
+    created: new Date().toISOString(),
+    scenes: [
+      {
+        number: 1,
+        title: 'El Tren Mágico de Pimentel',
+        setting: 'Estación animada de Pimentel',
+        description: 'Pedrito anima las vías del tren con su lápiz dorado brillante.',
+        emotion: 'Aventura e imaginación',
+        camera: 'Paneo cartoon 2D',
+        lighting: 'Cielo soleado vibrante',
+        sound: 'Marimba juguetona',
+        imageUrl: '/assets/aistudio/15-pimenteltren_66e6990b.jpg',
+        visualMode: 'cartoon',
+        durationSec: 14,
+      },
+    ],
+  },
+];
+
+app.get('/api/basa-estreno/projects', (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    count: basaEstrenoProjectsStore.length,
+    projects: basaEstrenoProjectsStore,
+  });
+});
+
+app.post('/api/basa-estreno/projects', (req: Request, res: Response) => {
+  const project = req.body?.project;
+  if (!project || typeof project !== 'object' || !sanitizeText(project.title, 160)) {
+    res.status(400).json({ error: 'Proyecto BASA-Estreno inválido: se requiere título.' });
+    return;
+  }
+  const id = sanitizeText(project.id, 120) || `basa_estreno_${Date.now()}`;
+  const cleanProject = {
+    ...project,
+    id,
+    title: sanitizeText(project.title, 160),
+    updatedAtMs: Date.now(),
+  };
+  const idx = basaEstrenoProjectsStore.findIndex((p) => p.id === id);
+  if (idx >= 0) {
+    basaEstrenoProjectsStore[idx] = cleanProject;
+  } else {
+    basaEstrenoProjectsStore.unshift(cleanProject);
+    if (basaEstrenoProjectsStore.length > 40) basaEstrenoProjectsStore.pop();
+  }
+  res.json({ ok: true, project: cleanProject, total: basaEstrenoProjectsStore.length });
+});
+
+app.post('/api/ai/basa-estreno', async (req: Request, res: Response) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+    });
+    return;
+  }
+
+  const idea = sanitizeText(req.body?.idea, 4500);
+  const format = req.body?.format === 'series' ? 'series' : 'movie';
+  const visualMode = req.body?.visualMode === 'cartoon' ? 'cartoon' : 'cinema';
+  const patternName = sanitizeText(req.body?.patternName, 140) || 'Patrón El Lápiz de Cal 5K';
+  const patternId = sanitizeText(req.body?.patternId, 80) || 'patron_lapiz_de_cal';
+  const genre = sanitizeText(req.body?.genre, 100) || 'Drama Biográfico / Inspiracional';
+  const resolution = sanitizeText(req.body?.resolution, 30) || '5120x2880';
+  const visualStyle =
+    sanitizeText(req.body?.visualStyle, 400) ||
+    (visualMode === 'cartoon'
+      ? 'Vibrant 2D animated cartoon series style like Disney storybook, expressive characters, sunlit sky'
+      : 'Cinematic realism, natural skin texture, dramatic lighting, emotional storytelling, film color grading');
+  const soundtrackStyle =
+    sanitizeText(req.body?.soundtrackStyle, 300) ||
+    'Orquesta cinematográfica, percusión orgánica, violonchelos, violines y piano épico esperanzador.';
+  const language = sanitizeText(req.body?.language, 60) || 'Español';
+  const sceneCount = Math.max(4, Math.min(12, Number(req.body?.sceneCount) || 6));
+  const castPresets = Array.isArray(req.body?.castPresets) ? req.body.castPresets.slice(0, 10) : [];
+
+  if (!idea) {
+    res.status(400).json({ error: 'Escribe una idea, historia o tema para producir con BASA-Estreno.' });
+    return;
+  }
+
+  try {
+    const castContext =
+      castPresets.length > 0
+        ? `\nPERSONAJES REALES DISPONIBLES (puedes usarlos y conservar exactamente sus avatarUrl si aplica):\n${JSON.stringify(
+            castPresets.map((c: Record<string, unknown>) => ({
+              name: sanitizeText(c.name, 80),
+              role: sanitizeText(c.role, 80),
+              avatarUrl: sanitizeText(c.url || c.avatarUrl, 200),
+            }))
+          )}`
+        : '';
+
+    const prompt = `Eres Showrunner, Director de Fotografía 5K y Supervisor Musical de BASA-Estreno.
+Basado en la arquitectura del proyecto modelo "EL LAPIZ DE CAL" (${patternName}), crea un proyecto audiovisual COMPLETO listo para producción real.
+
+DATOS DE ENTRADA:
+- Formato: ${format === 'series' ? 'Serie Episódica 5K' : 'Película Full 5K'}
+- Modo Visual: ${visualMode === 'cartoon' ? 'Muñequito Animado 2D / Disney Storybook' : 'Cine Realista 5K / Disney & Columbia Pictures'}
+- Género: ${genre}
+- Resolución: ${resolution} (16:9)
+- Idioma: ${language}
+- Estilo Visual Base: ${visualStyle}
+- Banda Sonora Base: ${soundtrackStyle}
+- Número exacto de ${format === 'series' ? 'capítulos/escenas' : 'escenas'}: ${sceneCount}
+${castContext}
+- Historia / Idea / Objetivo del creador:
+"${idea}"
+
+Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta (sin texto extra fuera del JSON):
+{
+  "title": "TITULO EN MAYUSCULAS DE IMPACTO",
+  "genre": "${genre}",
+  "resolution": "${resolution}",
+  "aspect_ratio": "16:9",
+  "language": "${language}",
+  "visual_style": "${visualStyle}",
+  "soundtrack": "Prompt musical detallado de la banda sonora orquestal o moderna",
+  "logline": "Sinopsis corta de alto impacto (1-2 frases)",
+  "synopsis": "Sinopsis cinematográfica completa en 3 párrafos",
+  "lyrics": "Letra completa del tema musical principal ([Intro], [Verso 1], [Coro], [Puente], [Outro])",
+  "bpm": 92,
+  "drumStyle": "pop",
+  "chordProgression": [[57,60,64,69],[53,57,60,65],[60,64,67,72],[55,59,62,67]],
+  "bassNotes": [45,45,41,41,48,48,43,43],
+  "melodyNotes": [69,72,76,74,72,69,67,69,72,76,79,77,76,74,72,69],
+  "characters": [
+    { "name": "Nombre", "role": "Rol", "description": "Descripción física y arco", "avatarUrl": "/assets/aistudio/... o vacío", "cartoonTone": "#2563EB" }
+  ],
+  "scenes": [
+    {
+      "number": 1,
+      "title": "Título de capítulo o escena",
+      "setting": "Lugar - Momento del día",
+      "description": "Descripción visual cinematográfica detallada",
+      "narrationText": "Narración cálida natural de 20-35 palabras lista para locutor en español",
+      "emotion": "Emoción principal",
+      "camera": "Encuadres y movimiento de cámara",
+      "lighting": "Esquema de iluminación",
+      "sound": "Diseño sonoro e instrumentación",
+      "durationLabel": "03:30",
+      "durationSec": 16,
+      "imageUrl": "/assets/aistudio/... (si corresponde a un personaje o escenario real)",
+      "visualMode": "${visualMode}",
+      "accentColor": "#F59E0B"
+    }
+  ]
+}
+Asegúrate de generar exactamente ${sceneCount} elementos en "scenes" con continuidad perfecta.`;
+
+    const response = await generateContentResilient(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      },
+      ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+    );
+
+    const rawText = (response.text || '').trim();
+    const jsonMatch =
+      rawText.match(/```json\s*([\s\S]*?)\s*```/) || rawText.match(/(\{[\s\S]*\})/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[1] : rawText || '{}') as Record<string, unknown>;
+    const project = {
+      id: `basa_estreno_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      format,
+      visualMode,
+      patternId,
+      created: new Date().toISOString(),
+      ...parsed,
+    };
+
+    basaEstrenoProjectsStore.unshift(project);
+    if (basaEstrenoProjectsStore.length > 40) basaEstrenoProjectsStore.pop();
+
+    res.json({ ok: true, project });
+  } catch (err) {
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'No se pudo generar la producción BASA-Estreno 5K.'
+    );
+    res.status(httpStatus).json({ error: message });
+  }
+});
+
+// Multimodal Story Studio Analyzer (Images, PDFs, Video keyframes & Text -> Full 5K Movie / Series / Cartoon)
+app.post('/api/ai/analyze-story-media', async (req: Request, res: Response) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+    });
+    return;
+  }
+
+  const idea = sanitizeText(req.body?.idea, 4500) || 'Transforma los archivos y fotos cargados en una historia completa lista para cine, serie o muñequito animado.';
+  const format = req.body?.format === 'series' ? 'series' : 'movie';
+  const visualMode = req.body?.visualMode === 'cartoon' ? 'cartoon' : 'cinema';
+  const studioStyle = sanitizeText(req.body?.studioStyle, 140) || 'Walt Disney / Columbia Pictures 5K';
+  const resolution = sanitizeText(req.body?.resolution, 30) || '5120x2880';
+  const language = sanitizeText(req.body?.language, 60) || 'Español dominicano';
+  const sceneCount = Math.max(4, Math.min(12, Number(req.body?.sceneCount) || 6));
+
+  interface UploadedMediaInput {
+    name?: string;
+    mimeType?: string;
+    dataBase64?: string;
+    textContent?: string;
+    localPreviewUrl?: string;
+  }
+
+  const rawFiles: UploadedMediaInput[] = Array.isArray(req.body?.files)
+    ? (req.body.files as UploadedMediaInput[]).slice(0, 6)
+    : [];
+  const castPresets = Array.isArray(req.body?.castPresets)
+    ? req.body.castPresets.slice(0, 12)
+    : [];
+
+  const allowedInlineMimes = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'application/pdf',
+    'video/mp4',
+    'video/webm',
+  ]);
+
+  const parts: Array<
+    | { text: string }
+    | { inlineData: { mimeType: string; data: string } }
+  > = [];
+
+  const attachedSummaries: string[] = [];
+  for (const file of rawFiles) {
+    const name = sanitizeText(file.name, 120) || 'archivo';
+    const mime = sanitizeText(file.mimeType, 60).toLowerCase();
+    if (file.textContent && typeof file.textContent === 'string') {
+      attachedSummaries.push(`[ARCHIVO DE TEXTO "${name}"]:\n${file.textContent.slice(0, 3500)}`);
+    }
+    if (file.dataBase64 && typeof file.dataBase64 === 'string' && allowedInlineMimes.has(mime)) {
+      const cleanB64 = file.dataBase64.replace(/^data:[^;]+;base64,/, '');
+      if (cleanB64.length > 0 && cleanB64.length <= 9_000_000) {
+        parts.push({
+          inlineData: {
+            mimeType: mime,
+            data: cleanB64,
+          },
+        });
+        attachedSummaries.push(`[MEDIA ADJUNTA ANALIZABLE: "${name}" (${mime})]`);
+      }
+    }
+  }
+
+  const castNote =
+    castPresets.length > 0
+      ? `\nREPARTO REAL EXISTENTE EN ESTUDIO (referéncialo con sus avatarUrl si intervienen):\n${JSON.stringify(
+          castPresets.map((c: Record<string, unknown>) => ({
+            name: sanitizeText(c.name, 80),
+            role: sanitizeText(c.role, 80),
+            avatarUrl: sanitizeText(c.url || c.avatarUrl, 200),
+          }))
+        )}`
+      : '';
+
+  const instructionPrompt = `Eres Director Cinematográfico, Guionista y Director de Animación de primer nivel (estilo Disney, Netflix y Columbia Pictures).
+Analiza TODAS las fotos, documentos PDF, fotogramas de video y textos adjuntos junto con la descripción del creador para producir una obra audiovisual completa.
+
+OBJETIVO DEL CREADOR:
+"${idea}"
+
+ARCHIVOS / REFERENCIAS RECIBIDAS:
+${attachedSummaries.join('\n\n') || 'Sin adjuntos binarios adicionales; usar descripción y catálogo real.'}
+${castNote}
+
+PARÁMETROS DE PRODUCCIÓN:
+- Formato: ${format === 'series' ? 'Serie Episódica' : 'Película Completa'}
+- Modo Visual: ${visualMode === 'cartoon' ? 'Muñequito Animado 2D (Guía Disney/Pixar con cameos reales)' : 'Cine Realista 5K High HD'}
+- Estudio / Estética: ${studioStyle}
+- Resolución: ${resolution} (16:9)
+- Idioma: ${language}
+- Total de ${format === 'series' ? 'capítulos' : 'escenas'}: ${sceneCount}
+
+Devuelve EXCLUSIVAMENTE un JSON válido con esta estructura:
+{
+  "title": "TÍTULO ÉPICO EN MAYÚSCULAS",
+  "genre": "Género cinematográfico o animado",
+  "resolution": "${resolution}",
+  "aspect_ratio": "16:9",
+  "language": "${language}",
+  "visual_style": "Estilo visual cinematográfico detallado",
+  "soundtrack": "Prompt musical orquestal completo",
+  "logline": "Gancho principal de 1-2 frases",
+  "synopsis": "Sinopsis completa basada en las fotos/documentos/video analizados",
+  "lyrics": "[Intro]\\n...\\n[Coro]\\n...",
+  "bpm": 92,
+  "drumStyle": "pop",
+  "chordProgression": [[57,60,64,69],[53,57,60,65],[60,64,67,72],[55,59,62,67]],
+  "bassNotes": [45,45,41,41,48,48,43,43],
+  "melodyNotes": [69,72,76,74,72,69,67,69,72,76,79,77,76,74,72,69],
+  "characters": [
+    {
+      "name": "Nombre real detectado o protagonista",
+      "role": "Rol en la obra",
+      "description": "Rasgos reales observados en la foto/PDF y arco narrativo",
+      "avatarUrl": "/assets/aistudio/... si coincide con el catálogo, sino vacío",
+      "cartoonTone": "#2563EB"
+    }
+  ],
+  "scenes": [
+    {
+      "number": 1,
+      "title": "Título del capítulo o escena",
+      "setting": "Escenario y momento",
+      "description": "Descripción visual vívida de la escena integrando lo visto en las fotos, PDF o video",
+      "narrationText": "Texto fluido y natural en español (20-35 palabras) para voz en off",
+      "emotion": "Emoción clave",
+      "camera": "Movimiento de cámara 5K",
+      "lighting": "Iluminación artística",
+      "sound": "Diseño sonoro",
+      "durationLabel": "03:00",
+      "durationSec": 16,
+      "imageUrl": "/assets/aistudio/... si aplica a esa foto del catálogo",
+      "visualMode": "${visualMode}",
+      "accentColor": "#F59E0B"
+    }
+  ]
+}`;
+
+  parts.push({ text: instructionPrompt });
+
+  try {
+    const response = await generateContentResilient(
+      ai,
+      {
+        contents: [{ role: 'user', parts }],
+        config: {
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      },
+      ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+    );
+
+    const rawText = (response.text || '').trim();
+    const jsonMatch =
+      rawText.match(/```json\s*([\s\S]*?)\s*```/) || rawText.match(/(\{[\s\S]*\})/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[1] : rawText || '{}') as Record<string, unknown>;
+    const project = {
+      id: `basa_multimodal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      format,
+      visualMode,
+      patternId: visualMode === 'cartoon' ? 'patron_munequito_serie' : 'patron_historia_familiar_real',
+      created: new Date().toISOString(),
+      ...parsed,
+    };
+
+    basaEstrenoProjectsStore.unshift(project);
+    if (basaEstrenoProjectsStore.length > 40) basaEstrenoProjectsStore.pop();
+
+    res.json({ ok: true, project, analyzedFilesCount: rawFiles.length });
+  } catch (err) {
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'No se pudo analizar el material multimedia para crear la obra.'
+    );
+    res.status(httpStatus).json({ error: message });
+  }
+});
+
+// Natural Voiceover Synthesis per Chapter / Scene (Gemini v1beta TTS + guaranteed RIFF WAV header)
+app.post('/api/ai/scene-voiceover', async (req: Request, res: Response) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+    });
+    return;
+  }
+
+  const text = sanitizeText(req.body?.text, 900);
+  const voiceRaw = sanitizeText(req.body?.voiceName, 24);
+  const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+  const voiceName = allowedVoices.has(voiceRaw) ? voiceRaw : 'Charon';
+  const style =
+    sanitizeText(req.body?.style, 180) ||
+    'Warm, natural, inspiring Latin American Spanish documentary storyteller';
+  const sceneNumber = Math.max(1, Number(req.body?.sceneNumber) || 1);
+
+  if (!text) {
+    res.status(400).json({ error: 'Se requiere texto de narración para sintetizar voz.' });
+    return;
+  }
+
+  try {
+    const response = await generateTtsResilient(ai, {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text,
+              speechMetadata: { style },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      },
+    });
+
+    const audioPart = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+    const rawAudio = audioPart?.data;
+    if (!rawAudio) {
+      res.status(502).json({ error: 'No se recibió audio de narración desde el modelo TTS.' });
+      return;
+    }
+
+    const wavBase64 = ensureWavBase64(rawAudio, audioPart?.mimeType || '');
+    res.json({
+      ok: true,
+      sceneNumber,
+      voiceName,
+      audioBase64: wavBase64,
+      mimeType: 'audio/wav',
+    });
+  } catch (err) {
+    const { httpStatus, message } = extractGeminiErrorDetails(
+      err,
+      'No se pudo sintetizar la narración natural de la escena.'
+    );
+    res.status(httpStatus).json({ error: message });
+  }
+});
+
+// ============================================================================
+// 13. Bóveda Autónoma WAV & Catálogo Universal (/api/vault/* — compatible con backend.py)
+// ============================================================================
+app.get('/api/vault/catalog', (_req: Request, res: Response) => {
+  res.json(readVaultCatalog());
+});
+
+app.post('/api/vault/sync', async (req: Request, res: Response) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const titulo = sanitizeText(body.titulo_cancion, 140) || 'Señal BASA Banda A';
+  const bpm = Math.max(60, Math.min(180, Number(body.bpm) || 122));
+  const tema = sanitizeText(body.tema_tendencia, 200) || 'Producción Musical & Cine 5K';
+  const guion =
+    sanitizeText(body.guion_locutor, 500) ||
+    'Transmitiendo BASA Radio AI Studio Dual-Band 24/7 con respaldo multi-nube.';
+
+  const entry: Record<string, unknown> = {
+    id: `vault_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: sanitizeText(body.timestamp, 60) || new Date().toISOString(),
+    tema_tendencia: tema,
+    titulo_cancion: titulo,
+    bpm,
+    guion_locutor: guion,
+    concepto_serie_5k:
+      body.concepto_serie_5k && typeof body.concepto_serie_5k === 'object'
+        ? body.concepto_serie_5k
+        : undefined,
+    archivo_wav: sanitizeText(body.archivo_wav, 180) || '/api/vault/listen',
+    listenUrl: '/api/vault/listen',
+  };
+
+  const catalog = readVaultCatalog();
+  catalog.unshift(entry);
+  writeVaultCatalog(catalog);
+
+  const token = (process.env.GITHUB_TOKEN || '').trim();
+  const repo = (devInfraState.githubRepo || process.env.GITHUB_REPO || '').trim();
+  let githubSynced = false;
+  if (token && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+    try {
+      await commitFileToGitHub({
+        token,
+        repo,
+        filePath: 'catalog/basa_multicloud_catalog.json',
+        content: JSON.stringify(catalog.slice(0, 200), null, 2),
+        message: `vault: autonomous catalog sync (${titulo})`,
+      });
+      githubSynced = true;
+    } catch {
+      githubSynced = false;
+    }
+  }
+
+  let webhookSynced = false;
+  const backupHook = (process.env.BACKUP_WEBHOOK_URL || '').trim();
+  if (backupHook && isSafePublicHttpsUrl(backupHook)) {
+    try {
+      const resp = await fetch(backupHook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(entry),
+      });
+      webhookSynced = resp.ok;
+    } catch {
+      webhookSynced = false;
+    }
+  }
+
+  const replicated_nodes = {
+    local_vault: true,
+    mirror_backup: fs.existsSync(path.join(BASA_MIRROR_DIR, 'basa_multicloud_catalog.json.bak')),
+    github: githubSynced,
+    webhook: webhookSynced,
+  };
+  entry.replicated_nodes = replicated_nodes;
+  res.json({ ok: true, replicated_nodes, data: entry });
+});
+
+app.get('/api/vault/listen', (_req: Request, res: Response) => {
+  ensureVaultDirectories();
+  let wavFiles: string[] = [];
+  try {
+    wavFiles = fs
+      .readdirSync(BASA_VAULT_DIR)
+      .filter((f) => f.endsWith('.wav'))
+      .map((f) => path.join(BASA_VAULT_DIR, f))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  } catch {
+    wavFiles = [];
+  }
+
+  let latestPath = wavFiles[0];
+  if (!latestPath || !fs.existsSync(latestPath)) {
+    const generated = synthesizeServerWavTrack('BASA_Radio_Live_Stream', 124, 10);
+    latestPath = generated.filePath;
+  }
+
+  res.setHeader('Content-Type', 'audio/wav');
+  res.setHeader('Content-Disposition', `inline; filename="${path.basename(latestPath)}"`);
+  res.sendFile(latestPath);
+});
+
+app.post('/api/vault/produce-now', async (req: Request, res: Response) => {
+  const mode = req.body?.mode === 'local-synth' ? 'local-synth' : 'ai';
+  const focus =
+    sanitizeText(req.body?.focus, 200) ||
+    'música urbana/electrónica global y series cinematográficas 5K';
+
+  let prodData: {
+    tema_tendencia: string;
+    titulo_cancion: string;
+    bpm: number;
+    guion_locutor: string;
+    concepto_serie_5k: { titulo: string; sinopsis: string; resolucion: string; estado: string };
+    modelo_ia?: string;
+  } = {
+    tema_tendencia: 'Fusión Urbana & Documental Cinematográfico 5K',
+    titulo_cancion: 'Pulso Orbital Banda A',
+    bpm: 124,
+    guion_locutor: 'Estás escuchando BASA Radio AI Studio en transmisión autónoma Dual-Band 24/7.',
+    concepto_serie_5k: {
+      titulo: 'Horizonte Vivo: Archivo 5K',
+      sinopsis: 'Creadores globales convierten historias reales en música y cine 5K continuo.',
+      resolucion: '5120x2880 (5K UHD)',
+      estado: 'Listo para producción y emisión',
+    },
+  };
+
+  if (mode === 'ai') {
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'El servicio Gemini aún no tiene una clave configurada en Secrets.',
+      });
+      return;
+    }
+
+    try {
+      const response = await generateContentResilient(
+        ai,
+        {
+          contents: `Analiza tendencias actuales sobre "${focus}". Responde SOLO en JSON válido con las claves: tema_tendencia, titulo_cancion, bpm (entero 90-136), guion_locutor (máx 25 palabras), concepto_serie_5k (objeto con titulo y sinopsis).`,
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        },
+        ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+      );
+      const rawText = (response.text || '').trim();
+      const jsonMatch =
+        rawText.match(/```json\s*([\s\S]*?)\s*```/) || rawText.match(/(\{[\s\S]*\})/);
+      const parsed = JSON.parse(jsonMatch ? jsonMatch[1] : rawText || '{}') as Record<string, unknown>;
+      const concepto =
+        parsed.concepto_serie_5k && typeof parsed.concepto_serie_5k === 'object'
+          ? (parsed.concepto_serie_5k as Record<string, unknown>)
+          : {};
+      prodData = {
+        tema_tendencia: sanitizeText(parsed.tema_tendencia, 180) || prodData.tema_tendencia,
+        titulo_cancion: sanitizeText(parsed.titulo_cancion, 120) || prodData.titulo_cancion,
+        bpm: Math.max(80, Math.min(160, Number(parsed.bpm) || 124)),
+        guion_locutor: sanitizeText(parsed.guion_locutor, 320) || prodData.guion_locutor,
+        concepto_serie_5k: {
+          titulo: sanitizeText(concepto.titulo, 120) || prodData.concepto_serie_5k.titulo,
+          sinopsis: sanitizeText(concepto.sinopsis, 500) || prodData.concepto_serie_5k.sinopsis,
+          resolucion: '5120x2880 (5K UHD)',
+          estado: 'Listo para producción y emisión',
+        },
+        modelo_ia: 'gemini-4-hydrogen',
+      };
+    } catch (err) {
+      const { httpStatus, message } = extractGeminiErrorDetails(
+        err,
+        'No se pudo ejecutar el ciclo autónomo de bóveda IA.'
+      );
+      res.status(httpStatus).json({ error: message });
+      return;
+    }
+  }
+
+  const wavInfo = synthesizeServerWavTrack(prodData.titulo_cancion, prodData.bpm, 10);
+  const entry: Record<string, unknown> = {
+    id: `vault_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    ...prodData,
+    archivo_wav: wavInfo.fileName,
+    listenUrl: '/api/vault/listen',
+    replicated_nodes: {
+      local_vault: true,
+      mirror_backup: true,
+      github: false,
+      webhook: false,
+    },
+  };
+
+  const catalog = readVaultCatalog();
+  catalog.unshift(entry);
+  writeVaultCatalog(catalog);
+
+  res.json({ ok: true, production: entry });
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -3525,6 +4691,15 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  // Autonomous background self-heal & snapshot mirror loop every 5 minutes
+  setInterval(() => {
+    try {
+      createMirrorSnapshots();
+    } catch {
+      // non-fatal
+    }
+  }, 5 * 60 * 1000).unref();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`BASA Radio Studio server running on http://0.0.0.0:${PORT}`);

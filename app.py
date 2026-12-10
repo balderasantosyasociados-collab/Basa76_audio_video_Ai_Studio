@@ -18,6 +18,7 @@ except ImportError:
         "Estudio en Vivo",
         "IA Musical Autónoma",
         "Crear Espacio",
+        "BASA-Estreno 5K",
         "Cine y Series 5K HD",
         "Control Master & Streamlit",
         "Auto-Reparación IA 5s",
@@ -239,11 +240,41 @@ else:
             with st.spinner("Componiendo canción completa..."):
                 st.json(engine.compose_ai_music(prompt, genero, idioma))
 
-    elif active_menu in ["Crear Espacio", "Cine y Series 5K HD"]:
-        st.subheader("🎬 Estudio de Cine, Series, Videos y Música 5K")
-        idea = st.text_area("Escribe tu idea, historia o guion", "Historia de superación de albañil a orador e instructor financiero.")
-        formato = st.selectbox("Formato", ["movie", "series", "video", "music"])
-        origen = st.selectbox("Base Narrativa", ["original", "real_history", "myth"])
+    elif active_menu in ["Crear Espacio", "BASA-Estreno 5K", "Cine y Series 5K HD"]:
+        st.subheader("🎬 Estudio de Cine, Series, Videos, Muñequitos y Música 5K")
+        preset_choice = st.selectbox(
+            "Plantilla / Historia Modelo",
+            [
+                "Personalizado",
+                "Historia Completa de Pedro Aníbal Baldera y Los Baldera (10 Capítulos)",
+                "Serie Muñequito Animado 2D (Guía Disney/Pixar)",
+                "El Lápiz de Cal (Película 5 Actos)",
+            ],
+        )
+        default_idea = "Historia de superación de albañil a orador e instructor financiero."
+        default_format = "movie"
+        if "Historia Completa" in preset_choice:
+            default_idea = (
+                "Historia real en 10 capítulos de Pedro Aníbal Baldera: infancia con Tía Julia, Pimentel y el tren, "
+                "ladrillos en Matuán, consejos de Masú, contraste de trabajo con Mayor, formación contable y auditoría, "
+                "matrimonio con Wilfrida D. Santos del Orbe y sus hijos Jhonelfri Aníbal y Wilfrianny María, "
+                "Pandemia 2020, Tania Báez, Asistente Virtual, CICACEP México con Dra. Anayd Urbán y Speakers 2020."
+            )
+            default_format = "series"
+        elif "Muñequito" in preset_choice:
+            default_idea = (
+                "Serie animada en estilo Muñequito 2D guía para futuras historias, canciones y videos: "
+                "Pedrito y su Lápiz de Cal junto al tren de Pimentel y el hogar Baldera Santos."
+            )
+            default_format = "series"
+        elif "Lápiz de Cal" in preset_choice:
+            default_idea = (
+                "EL LAPIZ DE CAL: De cargar ladrillos a los 12 años en el Cementerio de Matuán con el consejo de Masú "
+                "hasta Auditoría, Speakers 2020 y la Fundación Hermandad Los Baldera."
+            )
+        idea = st.text_area("Escribe tu idea, historia o guion", default_idea)
+        formato = st.selectbox("Formato", ["movie", "series", "video", "music"], index=1 if default_format == "series" else 0)
+        origen = st.selectbox("Base Narrativa", ["real_history", "original", "myth"])
         if st.button("Producir Obra 5K con IA"):
             with st.spinner("Generando guion, escenas 5K y banda sonora..."):
                 st.json(engine.create_cinema_production(idea, formato, origen, "5K"))
@@ -256,17 +287,33 @@ else:
                 st.json(engine.run_master_director(directiva))
 
     elif active_menu == "Auto-Reparación IA 5s":
-        st.subheader("🛡️ Motor Autónomo de Vigilancia y Auto-Reparación")
-        if st.button("Ejecutar Auditoría Watchdog Ahora"):
-            st.json(engine.run_watchdog())
+        st.subheader("🛡️ Motor Autónomo de Vigilancia, Espejo y Auto-Reparación <5s")
+        c_w1, c_w2 = st.columns(2)
+        with c_w1:
+            if st.button("Ejecutar Auditoría Watchdog Ahora"):
+                st.json(engine.run_watchdog())
+        with c_w2:
+            if st.button("Sincronizar Espejo & Auto-Sanar (<5s)"):
+                st.json(engine.run_mirror_self_heal())
 
     elif active_menu == "Suite DevOps & Nube":
-        st.subheader("☁️ Red Multi-Nube Gratuita, Tendencias Enterprise y Despliegue")
+        st.subheader("☁️ Red Multi-Nube Gratuita, Bóveda WAV y Tendencias Enterprise")
         focus = st.text_input("Nicho de tendencia global", "tendencias virales de música global y cine 5K")
-        if st.button("Analizar Tendencias Enterprise y Crear Paquete"):
-            with st.spinner("Investigando tendencias..."):
-                st.json(engine.run_enterprise_trend(focus))
-        payload = json.dumps({"stationName": manifest.get("stationName"), "playlist": engine.fetch_playlist(), "programacion": engine.fetch_programacion()}, indent=2, ensure_ascii=False)
+        c_d1, c_d2 = st.columns(2)
+        with c_d1:
+            if st.button("Analizar Tendencias Enterprise y Crear Paquete"):
+                with st.spinner("Investigando tendencias..."):
+                    st.json(engine.run_enterprise_trend(focus))
+        with c_d2:
+            if st.button("Sintetizar Pista WAV en Bóveda"):
+                with st.spinner("Generando WAV estéreo en bóveda..."):
+                    st.json(engine.produce_vault_wav("local-synth", focus))
+        st.markdown("**Stream Directo Bóveda WAV & Catálogo Universal**")
+        st.audio(f"{BACKEND}/api/vault/listen")
+        vault_items = engine.fetch_vault_catalog()
+        if vault_items:
+            st.dataframe(vault_items[:10])
+        payload = json.dumps({"stationName": manifest.get("stationName"), "playlist": engine.fetch_playlist(), "programacion": engine.fetch_programacion(), "vault": vault_items[:20]}, indent=2, ensure_ascii=False)
         st.download_button("Descargar Respaldo Multi-Nube (.JSON)", data=payload, file_name="basa_streamlit_backup.json", mime="application/json")
 
     elif active_menu in ["Mi Música", "Programas y Listas", "Emisoras Online", "Ecualizador y Ajustes"]:

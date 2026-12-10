@@ -23,6 +23,7 @@ import {
   Smartphone,
   ShieldCheck,
   Rocket,
+  Award,
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
@@ -98,12 +99,14 @@ import { EqualizerSettingsView } from './components/EqualizerSettingsView';
 import { YouTubePlaylistPremiereModal } from './components/YouTubePlaylistPremiereModal';
 import { SelfHealMonitorView } from './components/SelfHealMonitorView';
 import { EnterpriseDevOpsView } from './components/EnterpriseDevOpsView';
+import { BasaEstrenoView } from './components/BasaEstrenoView';
 import { runAutonomousSystemAudit } from './utils/selfHealEngine';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'studio', label: 'Estudio en Vivo', icon: Radio },
   { id: 'ai-studio', label: 'IA Musical Autónoma', icon: Sparkles },
   { id: 'creative-studio', label: 'Crear Espacio', icon: Clapperboard },
+  { id: 'basa-estreno', label: 'BASA-Estreno 5K', icon: Award },
   { id: 'cinema-vault', label: 'Cine y Series 5K HD', icon: Film },
   { id: 'master-control', label: 'Control Master & Streamlit', icon: Cpu },
   { id: 'self-heal', label: 'Auto-Reparación IA 5s', icon: ShieldCheck },
@@ -1500,6 +1503,18 @@ export default function App() {
                   onSaveAiSong={handleSaveAiSong}
                   onPublishToRadio={handlePublishAiSongToRadio}
                   onOpenCinemaIdea={handleOpenCinemaIdea}
+                  onNavigateSection={(sec) => setActiveView(sec)}
+                />
+              )}
+
+              {activeView === 'basa-estreno' && (
+                <BasaEstrenoView
+                  user={user}
+                  userProductions={userProductions}
+                  onSignIn={handleSignIn}
+                  onCreateProduction={handleCreateProduction}
+                  onSaveAiSong={handleSaveAiSong}
+                  onPublishToRadio={handlePublishAiSongToRadio}
                   onNavigateSection={(sec) => setActiveView(sec)}
                 />
               )}

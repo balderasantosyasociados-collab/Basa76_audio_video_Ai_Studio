@@ -1,23 +1,13 @@
 import os
-import ssl
 import json
-import time
 import asyncio
-import urllib3
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel
 from dev_console import BasaAutonomousCore
-
-# Parche SSL global para evitar SSLCertVerificationError en Render
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-try:
-    ssl._create_default_https_context = ssl._create_unverified_context
-except Exception:
-    pass
 
 
 class SyncPayload(BaseModel):
@@ -35,19 +25,21 @@ async def autonomous_24_7_loop(core: BasaAutonomousCore):
     while True:
         try:
             core.load_runtime_secrets()
-            core.self_heal_watchdog(target_files=("app.py", "dev_console.py", "backend.py"))
-            # Ejecutar ciclo de tendencias y producción musical/5K
+            core.self_heal_watchdog(
+                target_files=("app.py", "basa_ai_engine.py", "dev_console.py", "backend.py")
+            )
             core.generate_trending_production()
         except Exception as e:
             print(f"[BASA-WORKER-RECOVERY] Aviso recuperado automáticamente: {e}")
-        # Esperar 30 minutos (1800 segundos) antes del siguiente ciclo
         await asyncio.sleep(1800)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     core = BasaAutonomousCore()
-    core.create_snapshot_backup(files=("app.py", "dev_console.py", "backend.py", "requirements.txt"))
+    core.create_snapshot_backup(
+        files=("app.py", "basa_ai_engine.py", "dev_console.py", "backend.py", "requirements.txt")
+    )
     app.state.core = core
     worker_task = asyncio.create_task(autonomous_24_7_loop(core))
     yield
@@ -56,11 +48,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BASA Radio AI Studio — Enterprise Cloud Backend",
-    version="2.0.0",
-    lifespan=lifespan
+    version="2.1.0",
+    lifespan=lifespan,
 )
 
-# Permisos CORS abiertos únicamente para el puente de radio y Streamlit
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -76,7 +67,7 @@ async def root():
         "service": "BASA Radio AI Studio Backend",
         "status": "ONLINE_24_7",
         "mode": "DUAL-BAND ENTERPRISE",
-        "endpoints": ["/health", "/sync", "/catalog", "/listen", "/produce-now"]
+        "endpoints": ["/health", "/sync", "/catalog", "/listen", "/produce-now", "/self-heal"],
     }
 
 
@@ -84,19 +75,31 @@ async def root():
 async def health_check(request: Request):
     """Endpoint de monitoreo en tiempo real para Streamlit y GitHub Actions."""
     core: BasaAutonomousCore = request.app.state.core
-    heal_status = core.self_heal_watchdog(target_files=("app.py", "dev_console.py", "backend.py"))
+    heal_status = core.self_heal_watchdog(
+        target_files=("app.py", "basa_ai_engine.py", "dev_console.py", "backend.py")
+    )
     return {
         "status": "healthy",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "gemini_v1beta_ready": bool(core.gemini_key),
         "github_sync_ready": bool(core.github_token and core.validate_repo_name(core.github_repo)),
-        "watchdog": heal_status
+        "watchdog": heal_status,
     }
+
+
+@app.post("/self-heal")
+async def run_self_heal(request: Request):
+    """Ejecuta respaldo espejo y auto-reparación <5s bajo demanda."""
+    core: BasaAutonomousCore = request.app.state.core
+    reports = core.self_heal_watchdog(
+        target_files=("app.py", "basa_ai_engine.py", "dev_console.py", "backend.py")
+    )
+    return {"ok": True, "reports": reports, "timestamp_utc": datetime.now(timezone.utc).isoformat()}
 
 
 @app.post("/sync")
 async def sync_multicloud(payload: SyncPayload, request: Request):
-    """Recibe obras desde Streamlit y las replica en bóveda local, GitHub y Webhook."""
+    """Recibe obras desde Streamlit/Web y las replica en bóveda local, espejo, GitHub y Webhook."""
     core: BasaAutonomousCore = request.app.state.core
     data = payload.model_dump()
     if not data.get("timestamp"):
@@ -122,7 +125,7 @@ async def stream_latest_audio(request: Request):
     core: BasaAutonomousCore = request.app.state.core
     wav_files = sorted(
         [os.path.join(core.media_dir, f) for f in os.listdir(core.media_dir) if f.endswith(".wav")],
-        reverse=True
+        reverse=True,
     )
     if not wav_files:
         latest = core.synthesize_wav_track("BASA_Render_Live_Stream", 124)

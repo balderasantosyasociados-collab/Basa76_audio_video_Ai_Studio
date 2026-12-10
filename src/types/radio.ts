@@ -9,7 +9,8 @@ export type NavSection =
   | 'streams'
   | 'equalizer'
   | 'self-heal'
-  | 'enterprise-dev';
+  | 'enterprise-dev'
+  | 'basa-estreno';
 
 export interface Track {
   id: string;
@@ -160,15 +161,21 @@ export interface ProductionCharacter {
   name: string;
   role: string;
   description: string;
+  avatarUrl?: string;
+  cartoonTone?: string;
 }
 
 export interface ProductionScene {
   index: number;
   title: string;
   durationLabel: string;
+  durationSec?: number;
   visualDescription: string;
   cameraAndLighting: string;
   dialogue: string;
+  narrationText?: string;
+  imageUrl?: string;
+  visualMode?: 'cinema' | 'cartoon';
   accentColor: string;
 }
 
@@ -196,6 +203,8 @@ export interface CreativeProduction {
   melodyNotes: number[];
   characters: ProductionCharacter[];
   scenes: ProductionScene[];
+  visualMode?: 'cinema' | 'cartoon';
+  allowDirectDownload?: boolean;
   contractSigned: boolean;
   contractSignerName?: string;
   contractDocumentId?: string;
@@ -348,6 +357,8 @@ export interface ServerWatchdogReport {
   healthyCount: number;
   issuesFound: number;
   autoRepairedCount: number;
+  mirrorCount?: number;
+  autoRestoredFiles?: string[];
   checks: WatchdogFileCheck[];
   timestamp: number;
 }
@@ -421,7 +432,82 @@ export interface EnterpriseTrendPackage {
   createdAtMs: number;
 }
 
+export interface BasaEstrenoScene {
+  number: number;
+  title: string;
+  setting: string;
+  description: string;
+  narrationText?: string;
+  emotion: string;
+  camera: string;
+  lighting: string;
+  sound: string;
+  durationLabel?: string;
+  durationSec?: number;
+  imageUrl?: string;
+  visualMode?: 'cinema' | 'cartoon';
+  accentColor?: string;
+}
 
+export interface BasaEstrenoProject {
+  id: string;
+  title: string;
+  format: 'movie' | 'series';
+  visualMode?: 'cinema' | 'cartoon';
+  genre: string;
+  resolution: string;
+  aspect_ratio: string;
+  language: string;
+  visual_style: string;
+  soundtrack: string;
+  logline: string;
+  synopsis: string;
+  lyrics: string;
+  bpm: number;
+  drumStyle: DrumStyle;
+  chordProgression: number[][];
+  bassNotes: number[];
+  melodyNotes: number[];
+  characters: ProductionCharacter[];
+  scenes: BasaEstrenoScene[];
+  patternId: string;
+  created: string;
+}
 
+export interface BasaEstrenoPatternPreset {
+  id: string;
+  name: string;
+  format: 'movie' | 'series';
+  genre: string;
+  resolution: string;
+  aspectRatio: string;
+  visualStyle: string;
+  soundtrackStyle: string;
+  defaultSceneCount: number;
+  continuityRule: string;
+  negativePrompt: string;
+  description: string;
+}
 
-
+export interface VaultCatalogEntry {
+  id: string;
+  timestamp: string;
+  tema_tendencia: string;
+  titulo_cancion: string;
+  bpm: number;
+  guion_locutor: string;
+  concepto_serie_5k?: {
+    titulo: string;
+    sinopsis: string;
+    resolucion?: string;
+    estado?: string;
+  };
+  archivo_wav?: string;
+  listenUrl?: string;
+  replicated_nodes?: {
+    local_vault: boolean;
+    mirror_backup: boolean;
+    github: boolean;
+    webhook: boolean;
+  };
+}

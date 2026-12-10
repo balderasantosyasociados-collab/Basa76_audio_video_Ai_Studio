@@ -1,0 +1,39 @@
+[
+  {
+    "id": "vault_1796918996098_esgl",
+    "timestamp": "2026-12-10T16:09:56.098Z",
+    "tema_tendencia": "Fusión Urbana & Documental Cinematográfico 5K",
+    "titulo_cancion": "Pulso Orbital Banda A",
+    "bpm": 124,
+    "guion_locutor": "Estás escuchando BASA Radio AI Studio en transmisión autónoma Dual-Band 24/7.",
+    "concepto_serie_5k": {
+      "titulo": "Horizonte Vivo: Archivo 5K",
+      "sinopsis": "Creadores globales convierten historias reales en música y cine 5K continuo.",
+      "resolucion": "5120x2880 (5K UHD)",
+      "estado": "Listo para producción y emisión"
+    },
+    "archivo_wav": "Pulso_Orbital_Banda_A_1796918996097.wav",
+    "listenUrl": "/api/vault/listen",
+    "replicated_nodes": {
+      "local_vault": true,
+      "mirror_backup": true,
+      "github": false,
+      "webhook": false
+    }
+  },
+  {
+    "id": "vault-seed-lapiz-de-cal",
+    "timestamp": "2026-12-10T16:09:56.099Z",
+    "tema_tendencia": "Cine Biográfico 5K & Música Orquestal Autónoma",
+    "titulo_cancion": "El Lápiz de Cal · Suite Banda A",
+    "bpm": 92,
+    "guion_locutor": "Transmitiendo BASA Radio AI Studio Dual-Band 24/7 con bóveda multi-nube activa y auto-reparación en menos de 5 segundos.",
+    "concepto_serie_5k": {
+      "titulo": "EL LAPIZ DE CAL",
+      "sinopsis": "De cargar ladrillos bajo el sol a transformar la historia en auditoría, conferencias y legado en 5K.",
+      "resolucion": "5120x2880 (5K UHD)",
+      "estado": "Listo para producción y streaming"
+    },
+    "listenUrl": "/api/vault/listen"
+  }
+]

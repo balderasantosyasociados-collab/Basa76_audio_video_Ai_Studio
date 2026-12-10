@@ -56,11 +56,20 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
   }
 }
 
+function safeMediaRef(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.length > 350) return undefined;
+  return trimmed;
+}
+
 function serializeCharactersSafe(characters: ProductionCharacter[]): string {
-  const sanitized = (characters || []).slice(0, 12).map((c) => ({
+  const sanitized = (characters || []).slice(0, 14).map((c) => ({
     name: nonEmpty(c.name, 'Personaje', 80),
     role: nonEmpty(c.role, 'Reparto', 80),
-    description: String(c.description || '').trim().slice(0, 320),
+    description: String(c.description || '').trim().slice(0, 280),
+    ...(safeMediaRef(c.avatarUrl) ? { avatarUrl: safeMediaRef(c.avatarUrl) } : {}),
+    ...(typeof c.cartoonTone === 'string' && c.cartoonTone ? { cartoonTone: c.cartoonTone.slice(0, 32) } : {}),
   }));
   let json = JSON.stringify(sanitized);
   while (json.length > 5900 && sanitized.length > 1) {
@@ -75,9 +84,19 @@ function serializeScenesSafe(scenes: ProductionScene[]): string {
     index: idx + 1,
     title: nonEmpty(sc.title, `Escena ${idx + 1}`, 120),
     durationLabel: nonEmpty(sc.durationLabel, '04:00', 24),
-    visualDescription: String(sc.visualDescription || '').trim().slice(0, 900),
-    cameraAndLighting: nonEmpty(sc.cameraAndLighting, '5K Anamórfico', 160),
-    dialogue: String(sc.dialogue || '').trim().slice(0, 500),
+    ...(typeof sc.durationSec === 'number' && sc.durationSec > 0
+      ? { durationSec: Math.min(180, Math.max(4, Math.round(sc.durationSec))) }
+      : {}),
+    visualDescription: String(sc.visualDescription || '').trim().slice(0, 750),
+    cameraAndLighting: nonEmpty(sc.cameraAndLighting, '5K Anamórfico', 140),
+    dialogue: String(sc.dialogue || '').trim().slice(0, 420),
+    ...(typeof sc.narrationText === 'string' && sc.narrationText.trim()
+      ? { narrationText: sc.narrationText.trim().slice(0, 450) }
+      : {}),
+    ...(safeMediaRef(sc.imageUrl) ? { imageUrl: safeMediaRef(sc.imageUrl) } : {}),
+    ...(sc.visualMode === 'cartoon' || sc.visualMode === 'cinema'
+      ? { visualMode: sc.visualMode }
+      : {}),
     accentColor: /^#[0-9a-fA-F]{6}$/.test(String(sc.accentColor || ''))
       ? String(sc.accentColor)
       : '#E11D48',
@@ -93,6 +112,13 @@ function serializeScenesSafe(scenes: ProductionScene[]): string {
 export function mapFirestoreDocToProduction(
   docData: Record<string, unknown>
 ): CreativeProduction {
+  const parsedScenes = safeJsonParse<ProductionScene[]>(docData.scenesJson, []);
+  const inferredVisualMode: 'cinema' | 'cartoon' =
+    parsedScenes.some((sc) => sc.visualMode === 'cartoon') ||
+    String(docData.studioStyle || '').toLowerCase().includes('muñequito')
+      ? 'cartoon'
+      : 'cinema';
+
   return {
     id: String(docData.id || ''),
     ownerId: String(docData.ownerId || ''),
@@ -124,7 +150,8 @@ export function mapFirestoreDocToProduction(
       [69, 72, 76, 74, 72, 69, 67, 69, 72, 76, 79, 76, 74, 72, 71, 69]
     ),
     characters: safeJsonParse<ProductionCharacter[]>(docData.charactersJson, []),
-    scenes: safeJsonParse<ProductionScene[]>(docData.scenesJson, []),
+    scenes: parsedScenes,
+    visualMode: inferredVisualMode,
     contractSigned: Boolean(docData.contractSigned),
     contractSignerName: docData.contractSignerName
       ? String(docData.contractSignerName)

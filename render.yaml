@@ -1,8 +1,33 @@
 services:
   - type: web
-    name: Basa76_audio_video_Ai_Studio
-    env: python
+    name: basa-radio-ai-studio
+    runtime: node
     plan: free
+    branch: main
+    autoDeploy: true
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        sync: false
+      - key: RENDER_DEPLOY_HOOK_URL
+        sync: false
+      - key: BACKUP_WEBHOOK_URL
+        sync: false
+
+  - type: web
+    name: basa-autonomous-python-worker
+    runtime: python
+    plan: free
+    branch: main
+    autoDeploy: true
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
     startCommand: uvicorn backend:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
@@ -12,4 +37,6 @@ services:
       - key: GITHUB_TOKEN
         sync: false
       - key: GITHUB_REPO
+        sync: false
+      - key: BACKUP_WEBHOOK_URL
         sync: false

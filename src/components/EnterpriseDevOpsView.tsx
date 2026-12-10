@@ -35,6 +35,7 @@ import {
   Playlist,
   ProductionFormat,
   Track,
+  VaultCatalogEntry,
 } from '../types/radio';
 import { renderAiSongToWav } from '../utils/aiMusicRenderer';
 
@@ -131,6 +132,11 @@ export const EnterpriseDevOpsView: React.FC<EnterpriseDevOpsViewProps> = ({
   } | null>(null);
   const [trendHistory, setTrendHistory] = useState<EnterpriseTrendPackage[]>([]);
 
+  // Bóveda Autónoma WAV & Catálogo Universal (/api/vault/*)
+  const [vaultCatalog, setVaultCatalog] = useState<VaultCatalogEntry[]>([]);
+  const [isVaultProducing, setIsVaultProducing] = useState(false);
+  const [vaultStreamVersion, setVaultStreamVersion] = useState<number>(() => Date.now());
+
   // Feedback / clipboard
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -183,6 +189,11 @@ export const EnterpriseDevOpsView: React.FC<EnterpriseDevOpsViewProps> = ({
         const snap = (await snapRes.json()) as SnapshotSummary;
         setSnapshotInfo(snap);
       }
+      const vaultRes = await fetch('/api/vault/catalog');
+      if (vaultRes.ok) {
+        const list = (await vaultRes.json()) as VaultCatalogEntry[];
+        if (Array.isArray(list)) setVaultCatalog(list);
+      }
     } catch {
       // keep silent during transient boot
     } finally {
@@ -193,6 +204,89 @@ export const EnterpriseDevOpsView: React.FC<EnterpriseDevOpsViewProps> = ({
   useEffect(() => {
     void fetchDevAndBackupStatus();
   }, [fetchDevAndBackupStatus]);
+
+  const handleVaultProduce = useCallback(async (mode: 'local-synth' | 'ai') => {
+    setIsVaultProducing(true);
+    setNotice(null);
+    try {
+      const resp = await fetch('/api/vault/produce-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          focus: trendFocus.trim() || 'tendencias música global y cine 5K',
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        production?: VaultCatalogEntry;
+        error?: string;
+      };
+      if (!resp.ok || !data.production) {
+        throw new Error(data.error || 'No se pudo generar en la bóveda WAV.');
+      }
+      setVaultCatalog((prev) => [data.production!, ...prev].slice(0, 40));
+      setVaultStreamVersion(Date.now());
+      setNotice({
+        type: 'ok',
+        text: `Bóveda WAV actualizó "${data.production.titulo_cancion}" (${data.production.bpm} BPM) lista para descarga y emisión.`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error produciendo en la bóveda WAV.',
+      });
+    } finally {
+      setIsVaultProducing(false);
+    }
+  }, [trendFocus]);
+
+  const handleSyncLatestToVault = useCallback(async () => {
+    setIsVaultProducing(true);
+    setNotice(null);
+    try {
+      const topSong = aiSongs[0];
+      const topProd = userProductions[0];
+      const resp = await fetch('/api/vault/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tema_tendencia: topProd?.genre || topSong?.genre || 'BASA Dual-Band Global',
+          titulo_cancion: topSong?.title || tracks[0]?.title || 'Señal Estelar BASA',
+          bpm: topSong?.bpm || 124,
+          guion_locutor: topSong?.vocalHookText || `Transmitiendo ${stationName} 24/7 en vivo.`,
+          concepto_serie_5k: topProd
+            ? {
+                titulo: topProd.title,
+                sinopsis: topProd.logline,
+                resolucion: topProd.resolution,
+                estado: 'Sincronizado en Bóveda Multi-Nube',
+              }
+            : undefined,
+        }),
+      });
+      const resData = (await resp.json()) as {
+        ok?: boolean;
+        data?: VaultCatalogEntry;
+        error?: string;
+      };
+      if (!resp.ok || !resData.data) {
+        throw new Error(resData.error || 'No se pudo replicar en la bóveda universal.');
+      }
+      setVaultCatalog((prev) => [resData.data!, ...prev].slice(0, 40));
+      setNotice({
+        type: 'ok',
+        text: 'Obra replicada en Bóveda Local, Espejo .basa_cloud_mirror y nodos multi-nube configurados.',
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error replicando en Bóveda Multi-Nube.',
+      });
+    } finally {
+      setIsVaultProducing(false);
+    }
+  }, [aiSongs, stationName, tracks, userProductions]);
 
   const sanitizedBackupPayload = useMemo(() => {
     return {
@@ -968,6 +1062,18 @@ export const EnterpriseDevOpsView: React.FC<EnterpriseDevOpsViewProps> = ({
                     label: 'basa_ai_engine.py (Motor IA)',
                     href: '/api/streamlit/export-engine',
                   },
+                  {
+                    label: 'backend.py (Worker FastAPI)',
+                    href: '/api/dev/download/backend.py',
+                  },
+                  {
+                    label: 'dev_console.py (Núcleo Autónomo)',
+                    href: '/api/dev/download/dev_console.py',
+                  },
+                  {
+                    label: 'requirements.txt (Python Full)',
+                    href: '/api/dev/download/requirements.txt',
+                  },
                 ].map((item) => (
                   <a
                     key={item.href}
@@ -1145,6 +1251,88 @@ export const EnterpriseDevOpsView: React.FC<EnterpriseDevOpsViewProps> = ({
                     )}
                     <span>Copiar Raw JSON Mirror</span>
                   </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Autonomous WAV Vault & Universal Catalog (/api/vault/*) */}
+          <div className="bg-[#131722] border border-white/10 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-white/10 pb-4">
+              <div>
+                <h3 className="text-base font-semibold text-white flex items-center gap-2">
+                  <Radio className="w-4 h-4 text-cyan-400" />
+                  <span>Bóveda Autónoma WAV &amp; Catálogo Universal (basa_media_vault)</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Genera pistas WAV estéreo reales 44.1 kHz en servidor, sincronízalas con FastAPI/Streamlit y transmite el audio vivo vía <code className="text-slate-200">/api/vault/listen</code>.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isVaultProducing}
+                  onClick={() => void handleVaultProduce('local-synth')}
+                  className="px-3.5 py-2 rounded-lg bg-cyan-700 hover:bg-cyan-600 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isVaultProducing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Music className="w-3.5 h-3.5" />}
+                  <span>Sintetizar Pista WAV en Bóveda</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isVaultProducing}
+                  onClick={() => void handleSyncLatestToVault()}
+                  className="px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/12 disabled:opacity-50 border border-white/10 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UploadCloud className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Replicar Última Obra en Bóveda</span>
+                </button>
+
+                <a
+                  href={`/api/vault/listen?v=${vaultStreamVersion}`}
+                  download="basa_vault_live.wav"
+                  className="px-3.5 py-2 rounded-lg bg-[#0B0E14] hover:bg-white/5 border border-white/15 text-xs text-slate-200 flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Descargar WAV Vivo</span>
+                </a>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+              <div className="lg:col-span-5 bg-[#0B0E14] border border-white/10 rounded-lg p-3.5 space-y-2">
+                <p className="text-xs font-medium text-slate-300">Stream Directo Bóveda WAV</p>
+                <audio
+                  key={vaultStreamVersion}
+                  controls
+                  src={`/api/vault/listen?v=${vaultStreamVersion}`}
+                  className="w-full h-9"
+                />
+                <p className="text-[11px] font-mono text-slate-500">
+                  Endpoint público CORS: /api/vault/listen · /api/vault/catalog
+                </p>
+              </div>
+
+              <div className="lg:col-span-7 divide-y divide-white/8 bg-[#0B0E14] border border-white/10 rounded-lg max-h-48 overflow-y-auto">
+                {vaultCatalog.length === 0 ? (
+                  <p className="p-4 text-xs text-slate-400">Sin entradas registradas en la bóveda aún.</p>
+                ) : (
+                  vaultCatalog.slice(0, 6).map((item, idx) => (
+                    <div key={`${item.id}-${idx}`} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white truncate">{item.titulo_cancion}</p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {item.tema_tendencia}
+                          {item.concepto_serie_5k?.titulo ? ` · 5K: ${item.concepto_serie_5k.titulo}` : ''}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-amber-300 shrink-0">
+                        {item.bpm} BPM
+                      </span>
+                    </div>
+                  ))
                 )}
               </div>
             </div>

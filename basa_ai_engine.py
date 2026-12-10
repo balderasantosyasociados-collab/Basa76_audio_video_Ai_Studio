@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import re
+import struct
 import time
 from typing import Any, Dict, List, Optional
 import requests
@@ -13,6 +14,7 @@ FULL_MENU_ITEMS = [
     "Estudio en Vivo",
     "IA Musical Autónoma",
     "Crear Espacio",
+    "BASA-Estreno 5K",
     "Cine y Series 5K HD",
     "Control Master & Streamlit",
     "Auto-Reparación IA 5s",
@@ -130,6 +132,34 @@ class BasaAutonomousEngine:
                 continue
         return None
 
+    def _ensure_wav_bytes(self, raw: bytes, sample_rate: int = 24000) -> bytes:
+        if not raw:
+            return raw
+        if len(raw) >= 4 and raw[:4] == b"RIFF":
+            return raw
+        num_channels = 1
+        bits_per_sample = 16
+        byte_rate = sample_rate * num_channels * (bits_per_sample // 8)
+        block_align = num_channels * (bits_per_sample // 8)
+        data_size = len(raw)
+        header = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF",
+            36 + data_size,
+            b"WAVE",
+            b"fmt ",
+            16,
+            1,
+            num_channels,
+            sample_rate,
+            byte_rate,
+            block_align,
+            bits_per_sample,
+            b"data",
+            data_size,
+        )
+        return header + raw
+
     def _gemini_direct_tts(self, texto: str, voice_name: str = "Kore") -> Optional[bytes]:
         if not self.gemini_api_key or self.gemini_api_key == "MY_GEMINI_API_KEY":
             return None
@@ -157,7 +187,7 @@ class BasaAutonomousEngine:
                     .get("data")
                 )
                 if b64:
-                    return base64.b64decode(b64)
+                    return self._ensure_wav_bytes(base64.b64decode(b64))
             except Exception:
                 continue
         return None
@@ -248,7 +278,7 @@ class BasaAutonomousEngine:
             audio_bytes = None
             if res.get("audioBase64"):
                 try:
-                    audio_bytes = base64.b64decode(res["audioBase64"])
+                    audio_bytes = self._ensure_wav_bytes(base64.b64decode(res["audioBase64"]))
                 except Exception:
                     audio_bytes = None
             return {
@@ -335,14 +365,67 @@ class BasaAutonomousEngine:
         res = self._safe_request("GET", "/api/system/watchdog", timeout=8)
         if res is not None:
             return res
+        local_reports: List[str] = []
+        try:
+            from dev_console import BasaAutonomousCore
+            core = BasaAutonomousCore()
+            local_reports = core.self_heal_watchdog()
+        except Exception:
+            local_reports = []
         return {
             "ok": True,
             "mode": "streamlit-standalone",
             "backendOnline": self.backend_online,
             "geminiConfigured": bool(self.gemini_api_key),
+            "watchdogReports": local_reports,
             "timestamp": int(time.time() * 1000),
             "note": self.last_error or "Watchdog local activo.",
         }
+
+    def run_mirror_self_heal(self) -> Dict[str, Any]:
+        res = self._safe_request("POST", "/api/system/restore-mirror", {}, timeout=8)
+        if res is not None:
+            return res
+        try:
+            from dev_console import BasaAutonomousCore
+            core = BasaAutonomousCore()
+            core.create_snapshot_backup()
+            reports = core.self_heal_watchdog()
+            return {"ok": True, "mode": "local-mirror", "reports": reports}
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
+
+    def fetch_vault_catalog(self) -> List[Dict[str, Any]]:
+        res = self._safe_request("GET", "/api/vault/catalog", timeout=8)
+        if isinstance(res, list):
+            return res
+        vault_path = os.path.join("basa_media_vault", "basa_multicloud_catalog.json")
+        if os.path.exists(vault_path):
+            try:
+                with open(vault_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, list):
+                        return data
+            except Exception:
+                pass
+        return []
+
+    def produce_vault_wav(self, mode: str = "local-synth", focus: str = "") -> Dict[str, Any]:
+        res = self._safe_request(
+            "POST",
+            "/api/vault/produce-now",
+            {"mode": mode, "focus": focus or "música global y cine 5K"},
+            timeout=25,
+        )
+        if res is not None:
+            return res
+        try:
+            from dev_console import BasaAutonomousCore
+            core = BasaAutonomousCore()
+            prod = core.generate_trending_production()
+            return {"ok": True, "source": "local-core", "production": prod}
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
 
     def run_enterprise_trend(self, focus: str) -> Dict[str, Any]:
         res = self._safe_request(
@@ -372,3 +455,4 @@ class BasaAutonomousEngine:
             "locutorOk": bool(locutor_res.get("ok")),
             "audioBytes": locutor_res.get("audioBytes"),
         }
+

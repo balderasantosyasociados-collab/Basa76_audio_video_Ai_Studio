@@ -13,6 +13,7 @@ import {
   Users,
   Clapperboard,
   Sliders,
+  ImagePlus,
 } from 'lucide-react';
 import {
   CreativeProduction,
@@ -20,7 +21,9 @@ import {
   ProductionCharacter,
   ProductionScene,
 } from '../types/radio';
+import { REAL_CAST_PRESETS } from '../utils/basaEstrenoPattern';
 import { ProductionUpdateFields } from '../utils/firestoreProductions';
+import { prepareStoryMediaFiles } from '../utils/mediaUploadHelper';
 
 interface ProductionFullEditorProps {
   production: CreativeProduction;
@@ -61,6 +64,9 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
   );
   const [bpm, setBpm] = useState<number>(production.bpm || 96);
   const [drumStyle, setDrumStyle] = useState<DrumStyle>(production.drumStyle || 'pop');
+  const [visualMode, setVisualMode] = useState<'cinema' | 'cartoon'>(
+    production.visualMode || 'cinema'
+  );
 
   const [characters, setCharacters] = useState<ProductionCharacter[]>(
     Array.isArray(production.characters) ? production.characters.map((c) => ({ ...c })) : []
@@ -95,12 +101,17 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
     bpm: Math.max(60, Math.min(200, Math.round(bpm || 96))),
     drumStyle,
     characters,
-    scenes: scenes.map((sc, idx) => ({ ...sc, index: idx + 1 })),
+    scenes: scenes.map((sc, idx) => ({
+      ...sc,
+      index: idx + 1,
+      visualMode: sc.visualMode || visualMode,
+    })),
   });
 
   const buildLivePreviewProduction = (): CreativeProduction => ({
     ...production,
     ...buildUpdatePayload(),
+    visualMode,
     updatedAtMs: Date.now(),
   });
 
@@ -576,7 +587,7 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
                           />
                         </div>
 
-                        <div className="md:col-span-7 space-y-1">
+                        <div className="md:col-span-6 space-y-1">
                           <label className="text-slate-400">Descripción Visual Cinematográfica</label>
                           <textarea
                             rows={3}
@@ -588,13 +599,108 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
                           />
                         </div>
 
-                        <div className="md:col-span-5 space-y-1">
-                          <label className="text-slate-400">Diálogo / Narración en Voz en Off</label>
+                        <div className="md:col-span-6 space-y-1">
+                          <label className="text-slate-400">Diálogo / Narración Natural en Voz en Off</label>
                           <textarea
                             rows={3}
-                            value={sc.dialogue}
-                            onChange={(e) => handleSceneChange(idx, { dialogue: e.target.value })}
+                            value={sc.narrationText ?? sc.dialogue}
+                            onChange={(e) =>
+                              handleSceneChange(idx, {
+                                narrationText: e.target.value,
+                                dialogue: e.target.value,
+                              })
+                            }
                             className="w-full px-3 py-2 rounded-lg bg-[#121722] border border-white/10 text-white"
+                          />
+                        </div>
+
+                        <div className="md:col-span-5 space-y-1">
+                          <label className="text-slate-400">Foto Real / Escenario de Escena</label>
+                          <div className="flex items-center gap-2">
+                            {sc.imageUrl && (
+                              <img
+                                src={sc.imageUrl}
+                                alt={sc.title}
+                                className="w-10 h-10 rounded-md object-cover border border-white/15 shrink-0"
+                              />
+                            )}
+                            <select
+                              value={
+                                REAL_CAST_PRESETS.some((p) => p.url === sc.imageUrl)
+                                  ? sc.imageUrl
+                                  : sc.imageUrl
+                                  ? '__custom__'
+                                  : ''
+                              }
+                              onChange={(e) => {
+                                if (e.target.value !== '__custom__') {
+                                  handleSceneChange(idx, { imageUrl: e.target.value || undefined });
+                                }
+                              }}
+                              className="flex-1 px-2.5 py-2 rounded-lg bg-[#121722] border border-white/10 text-white"
+                            >
+                              <option value="">Arte Generado IA 5K / Automático</option>
+                              {sc.imageUrl &&
+                                !REAL_CAST_PRESETS.some((p) => p.url === sc.imageUrl) && (
+                                  <option value="__custom__">Foto Subida Personalizada</option>
+                                )}
+                              {REAL_CAST_PRESETS.map((preset) => (
+                                <option key={preset.id} value={preset.url}>
+                                  {preset.name}
+                                </option>
+                              ))}
+                            </select>
+                            <label
+                              title="Subir foto propia para esta escena"
+                              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-slate-200 cursor-pointer shrink-0"
+                            >
+                              <ImagePlus className="w-3.5 h-3.5" />
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={async (e) => {
+                                  if (!e.target.files?.length) return;
+                                  const res = await prepareStoryMediaFiles(e.target.files);
+                                  if (res[0]?.previewUrl) {
+                                    handleSceneChange(idx, { imageUrl: res[0].previewUrl });
+                                  }
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="md:col-span-4 space-y-1">
+                          <label className="text-slate-400">Estilo Visual de Escena</label>
+                          <select
+                            value={sc.visualMode || visualMode}
+                            onChange={(e) =>
+                              handleSceneChange(idx, {
+                                visualMode: e.target.value as 'cinema' | 'cartoon',
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-lg bg-[#121722] border border-white/10 text-white"
+                          >
+                            <option value="cinema">Cine Realista 5K</option>
+                            <option value="cartoon">Muñequito Animado 2D</option>
+                          </select>
+                        </div>
+
+                        <div className="md:col-span-3 space-y-1">
+                          <label className="text-slate-400">Segundos en Pantalla</label>
+                          <input
+                            type="number"
+                            min={6}
+                            max={60}
+                            value={sc.durationSec || 14}
+                            onChange={(e) =>
+                              handleSceneChange(idx, {
+                                durationSec: Math.max(6, Math.min(60, Number(e.target.value) || 14)),
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-lg bg-[#121722] border border-white/10 text-white font-mono"
                           />
                         </div>
                       </div>
@@ -702,7 +808,7 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
                 </div>
               </div>
 
-              <div className="md:col-span-2 space-y-1">
+              <div className="space-y-1">
                 <label className="text-slate-400">Plataforma de Estreno</label>
                 <input
                   type="text"
@@ -710,6 +816,22 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
                   onChange={(e) => setTargetPlatform(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-white"
                 />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-slate-400">Modo Visual por Defecto</label>
+                <select
+                  value={visualMode}
+                  onChange={(e) => {
+                    const next = e.target.value as 'cinema' | 'cartoon';
+                    setVisualMode(next);
+                    setScenes((prev) => prev.map((sc) => ({ ...sc, visualMode: next })));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B0E14] border border-white/10 text-white"
+                >
+                  <option value="cinema">Cine Realista 5K (Fotos + Ken Burns)</option>
+                  <option value="cartoon">Muñequito Animado 2D (Disney / Serie Guía)</option>
+                </select>
               </div>
 
               <div className="md:col-span-2 space-y-1">
@@ -803,7 +925,7 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
                     key={idx}
                     className="rounded-xl border border-white/10 bg-[#0B0E14] p-4 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs"
                   >
-                    <div className="md:col-span-5 space-y-1">
+                    <div className="md:col-span-4 space-y-1">
                       <label className="text-slate-400">Nombre</label>
                       <input
                         type="text"
@@ -818,7 +940,7 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
                         className="w-full px-3 py-2 rounded-lg bg-[#121722] border border-white/10 text-white"
                       />
                     </div>
-                    <div className="md:col-span-6 space-y-1">
+                    <div className="md:col-span-4 space-y-1">
                       <label className="text-slate-400">Rol / Cargo</label>
                       <input
                         type="text"
@@ -832,6 +954,77 @@ export const ProductionFullEditor: React.FC<ProductionFullEditorProps> = ({
                         }
                         className="w-full px-3 py-2 rounded-lg bg-[#121722] border border-white/10 text-white"
                       />
+                    </div>
+                    <div className="md:col-span-3 space-y-1">
+                      <label className="text-slate-400">Foto Real del Personaje</label>
+                      <div className="flex items-center gap-2">
+                        {ch.avatarUrl && (
+                          <img
+                            src={ch.avatarUrl}
+                            alt={ch.name}
+                            className="w-8 h-8 rounded-full object-cover border border-white/20 shrink-0"
+                          />
+                        )}
+                        <select
+                          value={
+                            REAL_CAST_PRESETS.some((p) => p.url === ch.avatarUrl)
+                              ? ch.avatarUrl
+                              : ch.avatarUrl
+                              ? '__custom__'
+                              : ''
+                          }
+                          onChange={(e) => {
+                            if (e.target.value === '__custom__') return;
+                            const chosen = REAL_CAST_PRESETS.find((p) => p.url === e.target.value);
+                            setCharacters((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? {
+                                      ...item,
+                                      avatarUrl: e.target.value || undefined,
+                                      cartoonTone: chosen?.cartoonTone || item.cartoonTone,
+                                    }
+                                  : item
+                              )
+                            );
+                          }}
+                          className="flex-1 px-2.5 py-2 rounded-lg bg-[#121722] border border-white/10 text-white"
+                        >
+                          <option value="">Sin foto / Avatar IA</option>
+                          {ch.avatarUrl &&
+                            !REAL_CAST_PRESETS.some((p) => p.url === ch.avatarUrl) && (
+                              <option value="__custom__">Foto Subida</option>
+                            )}
+                          {REAL_CAST_PRESETS.map((preset) => (
+                            <option key={preset.id} value={preset.url}>
+                              {preset.name}
+                            </option>
+                          ))}
+                        </select>
+                        <label
+                          title="Subir foto propia del personaje"
+                          className="p-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-slate-200 cursor-pointer shrink-0"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              if (!e.target.files?.length) return;
+                              const res = await prepareStoryMediaFiles(e.target.files);
+                              if (res[0]?.previewUrl) {
+                                setCharacters((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, avatarUrl: res[0].previewUrl } : item
+                                  )
+                                );
+                              }
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
                     </div>
                     <div className="md:col-span-1 flex items-end justify-end">
                       <button
